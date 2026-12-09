@@ -35,7 +35,9 @@ jobs:
       - run: bash scripts/test-core.sh
   livecontainer:
     name: LiveContainer dylib
-    runs-on: macos-15
+    # Intel runner: GitHub's arm64 macOS pool often never picks the job up. The
+    # dylib is cross-compiled for arm64 iPhones either way.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     env:
       THEOS: ${{ github.workspace }}/.theos-sdk
