@@ -45,9 +45,10 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases:
 | Check for updates | GoToHP Settings > Updates | Reads the latest release of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Copies injected into an IPA open the release page instead. |
 | Upload from Files | Uploads > Choose from Files | Photos and videos from the Files app, including whole folders (searched recursively). |
 | Not backed up | Settings > Library | Lists items with no GoToHP upload. **Check with Google** looks up each item's exact file fingerprint in your library without uploading anything. |
-| Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact GoToHP upload not edited since, or a Check with Google match). Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
+| Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact GoToHP upload not edited since, or a Check with Google match). **Check N more with Google** confirms older GoToHP uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
 | Duplicate photos | Settings > Library | Finds near-identical photos taken within two minutes of each other, on the device (Vision feature prints). |
 | Problems | Settings > Queue management | Failed and retrying uploads with the reason, Retry and Remove. |
+| Upload speed in history | Upload history | Each upload shows its transfer time, speed (Mbps) and how many times it restarted. |
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
 | Hide storage offers | Settings > Appearance | Off by default. Hides the Google One low-storage and upgrade banners of Photos 8.3.0; quota itself is unchanged. Applies at the next launch. |
@@ -60,6 +61,8 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases:
 | Retrying a RAW+JPEG upload skips the part that was already saved. | [#74](https://github.com/tqmane/gunshot/issues/74) |
 | A failed config load closes the upload engine instead of leaking it. | [#75](https://github.com/tqmane/gunshot/issues/75) |
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
+| Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
+| Check for updates shows "Up to date" and errors as pop-ups. | — |
 
 ---
 

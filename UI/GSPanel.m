@@ -1421,11 +1421,22 @@ static const NSUInteger GSMaxFolderFiles = 20000;
 }
 #if GS_JAILED
 #pragma mark - Check for updates
+// Updater results are pop-ups: the status line is replaced by the next refresh.
+- (void)updaterAlert:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:title
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"OK")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)checkForUpdates {
     if (self.checkingUpdate)
         return;
     if (GSUpdaterInstalledPendingRestart()) {
-        [self message:GSL(@"Update installed. Close Google Photos and open it again.")];
+        [self showRestartPrompt];
         return;
     }
     self.checkingUpdate = YES;
@@ -1434,13 +1445,15 @@ static const NSUInteger GSMaxFolderFiles = 20000;
         self.checkingUpdate = NO;
         [self reloadTablePreservingPosition];
         if (error) {
-            [self message:[NSString stringWithFormat:GSL(@"Could not check for updates: %@"),
-                                                     error.localizedDescription]];
+            [self updaterAlert:GSL(@"Check for updates")
+                       message:[NSString stringWithFormat:GSL(@"Could not check for updates: %@"),
+                                                          error.localizedDescription]];
             return;
         }
         if (![release[@"available"] boolValue]) {
-            [self message:[NSString stringWithFormat:GSL(@"You have the latest version (%@)."),
-                                                     GSUpdaterCurrentVersion()]];
+            [self updaterAlert:GSL(@"Up to date")
+                       message:[NSString stringWithFormat:GSL(@"You have the latest version (%@)."),
+                                                          GSUpdaterCurrentVersion()]];
             return;
         }
         [self offerUpdate:release];
@@ -1505,9 +1518,11 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                                    completion:^{
                                        [self reloadTablePreservingPosition];
                                        if (error) {
-                                           [self message:[NSString stringWithFormat:
-                                                                       GSL(@"Update failed: %@"),
-                                                                       error.localizedDescription]];
+                                           [self updaterAlert:GSL(@"Check for updates")
+                                                      message:[NSString
+                                                                  stringWithFormat:
+                                                                      GSL(@"Update failed: %@"),
+                                                                      error.localizedDescription]];
                                            return;
                                        }
                                        [self showRestartPrompt];

@@ -291,5 +291,6 @@
   "Nothing to delete yet. Items appear here after GoToHP uploads them in original quality, or after Check with Google (in Not backed up) finds them in your library.": "暂无可删除的项目。GoToHP 以原始画质上传的项目，或“未备份”中“用 Google 检查”在您的图库中找到的项目，会显示在这里。",
   "Check %lu more with Google": "再用 Google 检查 %lu 项",
   "GoToHP uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "这些是 GoToHP 之前上传的项目，或上传后有改动的项目。将读取此 iPhone 上的每个项目并按精确指纹查找，不会上传任何内容。匹配的项目会添加到此列表。",
-  "Restarted %ld times (app left or network lost)": "已重新开始 %ld 次（离开了应用或网络中断）"
+  "Restarted %ld times (app left or network lost)": "已重新开始 %ld 次（离开了应用或网络中断）",
+  "Up to date": "已是最新版本"
 }
