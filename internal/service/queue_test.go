@@ -247,6 +247,8 @@ func TestStructurallyCorruptStateRejected(t *testing.T) {
 }
 
 func TestEmbeddedBackgroundPauseAndReopen(t *testing.T) {
+	defer func(previous time.Duration) { offlineGrace = previous }(offlineGrace)
+	offlineGrace = 50 * time.Millisecond
 	started := make(chan struct{})
 	e := newEngine(t, func(ctx context.Context, _ []string, _ string, _ string, cb func(Progress)) (string, error) {
 		cb(Progress{State: "uploading"})
@@ -264,7 +266,7 @@ func TestEmbeddedBackgroundPauseAndReopen(t *testing.T) {
 	}
 	e.HandleJSON([]byte(`{"op":"conditions","online":false,"wifi":true}`), "daemon")
 	waitIdle(t, e)
-	if j.State != "pending" || j.Attempts != 0 {
+	if j.State != "pending" || j.Attempts != 0 || j.Interrupted != 1 {
 		t.Fatalf("background pause lost queue/retry budget: %+v", j)
 	}
 	e.Tick()
@@ -316,5 +318,55 @@ func TestOriginalDoesNotReuseLegacyUnverifiedCompletion(t *testing.T) {
 	duplicate := importTest(t, e, "original")
 	if duplicate.State != "cancelled" {
 		t.Fatal("current original completion was not deduplicated")
+	}
+}
+
+// A quick app switch or network blip must not restart a running upload.
+func TestShortOfflineKeepsUploadRunning(t *testing.T) {
+	defer func(previous time.Duration) { offlineGrace = previous }(offlineGrace)
+	offlineGrace = 300 * time.Millisecond
+	started, release := make(chan struct{}), make(chan struct{})
+	e := newEngine(t, func(ctx context.Context, _ []string, _ string, _ string, cb func(Progress)) (string, error) {
+		cb(Progress{State: "uploading"})
+		close(started)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-release:
+			return "media-key", nil
+		}
+	})
+	j := importTest(t, e, "original")
+	e.HandleJSON([]byte(`{"op":"conditions","online":true,"wifi":true}`), "daemon")
+	e.Tick()
+	<-started
+	e.HandleJSON([]byte(`{"op":"conditions","online":false,"wifi":true}`), "daemon")
+	time.Sleep(100 * time.Millisecond)
+	e.HandleJSON([]byte(`{"op":"conditions","online":true,"wifi":true}`), "daemon")
+	time.Sleep(400 * time.Millisecond) // Past the grace: the stop must have been withdrawn.
+	close(release)
+	waitIdle(t, e)
+	if j.State != "completed" || j.Interrupted != 0 || j.DurationMs <= 0 || j.Completed == 0 {
+		t.Fatalf("short offline interrupted the upload: %+v", j)
+	}
+}
+
+// Wi-Fi only applies immediately: no upload continues over cellular.
+func TestWiFiOnlyStopsAtOnce(t *testing.T) {
+	started := make(chan struct{})
+	e := newEngine(t, func(ctx context.Context, _ []string, _ string, _ string, cb func(Progress)) (string, error) {
+		cb(Progress{State: "uploading"})
+		close(started)
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	j := importTest(t, e, "original")
+	e.HandleJSON([]byte(`{"op":"conditions","online":true,"wifi":true}`), "daemon")
+	e.Tick()
+	<-started
+	e.HandleJSON([]byte(`{"op":"conditions","online":true,"wifi":false}`), "daemon")
+	waitIdle(t, e)
+	if j.State != "pending" || j.Attempts != 0 {
+		t.Fatalf("cellular switch did not pause the upload: %+v", j)
 	}
 }

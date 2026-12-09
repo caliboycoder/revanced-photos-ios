@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+type committedPartsKey struct{}
+
+// committedParts returns the resources of a job that an earlier attempt already
+// committed, by file name. Runners skip them so a retry never uploads them again.
+func committedParts(ctx context.Context) map[string]string {
+	parts, _ := ctx.Value(committedPartsKey{}).(map[string]string)
+	return parts
+}
 func (j *Job) resetRetry() {
 	j.State = "pending"
 	j.Attempts = 0
@@ -40,10 +48,16 @@ func (e *Engine) Tick() {
 		j.Attempts++
 		j.Uploaded = 0
 		j.Error = ""
+		j.StartedMs = time.Now().UnixMilli()
+		j.DurationMs = 0
 		if e.save() != nil {
 			return
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		parts := make(map[string]string, len(j.Parts))
+		for name, key := range j.Parts {
+			parts[name] = key
+		}
+		ctx, cancel := context.WithCancel(context.WithValue(context.Background(), committedPartsKey{}, parts))
 		e.active[j.ID] = cancel
 		paths := make([]string, 0, len(j.Resources))
 		for _, f := range j.Resources {
@@ -70,9 +84,24 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 		if p.Total > 0 {
 			j.Total = p.Total
 		}
-		// Byte progress stays in memory; durable phase transitions protect crash recovery.
-		if old != j.State && e.save() != nil {
-			e.active[j.ID]()
+		partSaved := false
+		if p.Part != "" && p.PartKey != "" && j.Parts[p.Part] == "" {
+			for _, r := range j.Resources {
+				if r.Name == p.Part {
+					if j.Parts == nil {
+						j.Parts = map[string]string{}
+					}
+					j.Parts[p.Part] = p.PartKey
+					partSaved = true
+				}
+			}
+		}
+		// Byte progress stays in memory; durable phase transitions and committed
+		// parts protect crash recovery.
+		if (old != j.State || partSaved) && e.save() != nil {
+			if cancel := e.active[j.ID]; cancel != nil {
+				cancel()
+			}
 		}
 	})
 	e.mu.Lock()
@@ -86,6 +115,10 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	case err == nil && key != "":
 		e.state.CompletionRevision++
 		j.State = "completed"
+		j.Completed = time.Now().Unix()
+		if j.StartedMs > 0 {
+			j.DurationMs = max(time.Now().UnixMilli()-j.StartedMs, 1)
+		}
 		j.MediaKey = key
 		j.Uploaded = j.Total
 		j.Error = ""
@@ -98,10 +131,15 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	case j.CancelRequested:
 		j.State = "cancelled"
 		j.Error = ""
-	case e.stopped || errors.Is(err, context.Canceled):
-		// Lifecycle / network pauses do not consume the failure retry budget.
+	case e.stopped || errors.Is(err, context.Canceled) || !e.online:
+		// Lifecycle / network pauses do not consume the failure retry budget. A
+		// request that failed while the app was away (its connection was suspended)
+		// is a pause too.
 		if j.Attempts > 0 {
 			j.Attempts--
+		}
+		if !e.stopped {
+			j.Interrupted++
 		}
 		j.State = "pending"
 		j.Error = "paused"
@@ -123,4 +161,34 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	if e.save() == nil && (j.State == "completed" || j.State == "cancelled") {
 		_ = os.RemoveAll(e.jobDir(j.ID))
 	}
+}
+
+// offlineGrace is how long a running upload continues after the app leaves the
+// foreground or the network drops. Uploads are a single request, so stopping one
+// restarts the file from the beginning; a short app switch should not do that.
+var offlineGrace = 20 * time.Second
+
+// scheduleOfflineStop runs with e.mu held after the conditions change.
+func (e *Engine) scheduleOfflineStop() {
+	if e.online {
+		if e.offlineTimer != nil {
+			e.offlineTimer.Stop()
+			e.offlineTimer = nil
+		}
+		return
+	}
+	if e.offlineTimer != nil || len(e.active) == 0 {
+		return
+	}
+	e.offlineTimer = time.AfterFunc(offlineGrace, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.offlineTimer = nil
+		if e.online || e.stopped {
+			return
+		}
+		for _, c := range e.active {
+			c()
+		}
+	})
 }

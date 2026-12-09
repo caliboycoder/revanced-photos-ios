@@ -1,0 +1,1726 @@
+#import "GSLibraryTools.h"
+#import "../Media/GSLibrary.h"
+#import "../Media/GSBatchImport.h"
+#import "../Media/GSExporter.h"
+#import "../Native/GSNativeAccount.h"
+#import "../Shared/GSLocalization.h"
+#import "../Shared/IPCProtocol.h"
+#import <AVFoundation/AVFoundation.h>
+#import <ImageIO/ImageIO.h>
+#import <Vision/Vision.h>
+#import <objc/runtime.h>
+
+#pragma mark - Shared helpers
+
+static const CGFloat GSThumbSide = 56;
+
+static UIImage *GSSquare(UIImage *image) {
+    CGSize size = CGSizeMake(GSThumbSide, GSThumbSide);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [UIColor.secondarySystemFillColor setFill];
+        UIRectFill(CGRectMake(0, 0, size.width, size.height));
+        if (!image)
+            return;
+        CGFloat scale =
+            MAX(size.width / MAX(image.size.width, 1), size.height / MAX(image.size.height, 1));
+        CGSize drawn = CGSizeMake(image.size.width * scale, image.size.height * scale);
+        [image drawInRect:CGRectMake((size.width - drawn.width) / 2,
+                                     (size.height - drawn.height) / 2, drawn.width, drawn.height)];
+    }];
+}
+
+static UIImage *GSPlaceholder(void) {
+    static UIImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        image = GSSquare(nil);
+    });
+    return image;
+}
+
+// Shows the asset's thumbnail in the cell, if the cell still shows that asset.
+static void GSLoadThumbnail(PHCachingImageManager *manager, PHAsset *asset, UITableViewCell *cell) {
+    cell.imageView.image = GSPlaceholder();
+    if (!asset)
+        return;
+    NSString *identifier = asset.localIdentifier;
+    cell.accessibilityIdentifier = identifier;
+    PHImageRequestOptions *options = [PHImageRequestOptions new];
+    options.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
+    options.resizeMode = PHImageRequestOptionsResizeModeFast;
+    options.networkAccessAllowed = YES;
+    CGFloat side = GSThumbSide * UIScreen.mainScreen.scale;
+    [manager requestImageForAsset:asset
+                       targetSize:CGSizeMake(side, side)
+                      contentMode:PHImageContentModeAspectFill
+                          options:options
+                    resultHandler:^(UIImage *result, NSDictionary *info) {
+                        if (!result)
+                            return;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if ([cell.accessibilityIdentifier isEqual:identifier]) {
+                                cell.imageView.image = GSSquare(result);
+                                [cell setNeedsLayout];
+                            }
+                        });
+                    }];
+}
+
+static NSString *GSDateText(NSDate *date) {
+    if (!date)
+        return GSL(@"Unknown date");
+    return [NSDateFormatter localizedStringFromDate:date
+                                          dateStyle:NSDateFormatterMediumStyle
+                                          timeStyle:NSDateFormatterShortStyle];
+}
+
+static NSString *GSBytes(long long bytes) {
+    return [NSByteCountFormatter stringFromByteCount:bytes
+                                          countStyle:NSByteCountFormatterCountStyleFile];
+}
+
+static NSString *GSKindText(PHAsset *asset) {
+    if (asset.mediaType == PHAssetMediaTypeVideo)
+        return GSL(@"Video");
+    if (asset.mediaSubtypes & PHAssetMediaSubtypePhotoLive)
+        return GSL(@"Live Photo");
+    return GSL(@"Photo");
+}
+
+static void GSShowMessage(UIViewController *controller, NSString *title, NSString *message) {
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:title
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"OK")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [controller presentViewController:alert animated:YES completion:nil];
+}
+
+// Action sheets need an anchor on iPad.
+static void GSPresentSheet(UIViewController *controller, UIAlertController *sheet,
+                           UIBarButtonItem *item) {
+    UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+    if (popover) {
+        if (item)
+            popover.barButtonItem = item;
+        else {
+            popover.sourceView = controller.view;
+            popover.sourceRect = CGRectMake(CGRectGetMidX(controller.view.bounds),
+                                            CGRectGetMidY(controller.view.bounds), 1, 1);
+        }
+    }
+    [controller presentViewController:sheet animated:YES completion:nil];
+}
+
+static BOOL GSLibraryAccess(void) {
+    PHAuthorizationStatus status =
+        [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    return status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited;
+}
+
+// Uploads assets with GoToHP through the shared batch importer.
+static void GSUploadAssets(UIViewController *controller, NSArray<PHAsset *> *assets,
+                           void (^finished)(NSDictionary *state)) {
+    NSArray *selection = [assets copy];
+    if (!selection.count)
+        return;
+    NSString *identity = GSNativeAccountSummary()[@"identifier"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![account isKindOfClass:NSString.class] || !account.length || !identity.length) {
+                GSShowMessage(controller, GSL(@"Upload with GoToHP"),
+                              GSL(@"Connect or refresh your account."));
+                return;
+            }
+            BOOL started = GSStartBatchImport(
+                selection.count, @"album", YES,
+                ^id(NSUInteger index) {
+                    return index < selection.count ? selection[index] : nil;
+                },
+                account, identity, nil,
+                ^(NSDictionary *state) {
+                    if (finished)
+                        finished(state);
+                });
+            if (!started)
+                GSShowMessage(controller, GSL(@"Upload with GoToHP"),
+                              GSL(@"Wait for the operation to finish, then retry."));
+            else if (finished)
+                finished(GSBatchImportSnapshot());
+        });
+    });
+}
+
+// Keeps the screen on while a long check runs; uploads and checks stop when it locks.
+static void GSKeepAwake(BOOL awake) {
+    static NSInteger holders;
+    holders = MAX(0, holders + (awake ? 1 : -1));
+    UIApplication.sharedApplication.idleTimerDisabled = holders > 0;
+}
+
+#pragma mark - Not backed up / Check with Google
+
+@interface GSNotBackedUpController ()
+@property (nonatomic, strong) NSArray<PHAsset *> *assets;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *statuses;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic) BOOL loading;
+@property (nonatomic) BOOL checking;
+@property (atomic) BOOL stopRequested;
+@end
+
+@implementation GSNotBackedUpController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Not backed up");
+    self.images = [PHCachingImageManager new];
+    self.statuses = [NSMutableDictionary dictionary];
+    self.assets = @[];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 72;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:GSL(@"Actions")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(showActions:)];
+    [self reload];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController)
+        self.stopRequested = YES;
+}
+- (void)reload {
+    if (self.loading || self.checking)
+        return;
+    if (!GSLibraryAccess()) {
+        self.summary = GSL(@"Allow access to your photo library.");
+        [self.tableView reloadData];
+        return;
+    }
+    self.loading = YES;
+    self.summary = GSL(@"Checking your library…");
+    [self.tableView reloadData];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
+        PHFetchResult<PHAsset *> *library = GSFetchLibrary();
+        NSMutableArray *missing = [NSMutableArray array];
+        NSMutableDictionary *statuses = [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < library.count; i++) {
+            @autoreleasepool {
+                PHAsset *asset = library[i];
+                GSLibraryStatus status = GSStatusForAsset(asset, history);
+                if (status == GSLibraryStatusUploaded || status == GSLibraryStatusVerified)
+                    continue;
+                [missing addObject:asset];
+                statuses[asset.localIdentifier] = @(status);
+            }
+        }
+        NSString *summary =
+            !history ? GSL(@"GoToHP request failed. Check the account, storage and queue in this "
+                           @"app.")
+                     : [NSString stringWithFormat:GSL(@"%lu of %lu photos and videos have no "
+                                                      @"GoToHP upload and no checked copy."),
+                                                  (unsigned long)missing.count,
+                                                  (unsigned long)library.count];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.loading = NO;
+            self.assets = missing;
+            self.statuses = statuses;
+            self.summary = summary;
+            [self.tableView reloadData];
+        });
+    });
+}
+- (void)showActions:(UIBarButtonItem *)item {
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:nil
+                                            message:nil
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    if (self.checking) {
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Stop checking")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+                                                    self.stopRequested = YES;
+                                                }]];
+    } else if (self.assets.count) {
+        [sheet addAction:[UIAlertAction
+                             actionWithTitle:[NSString
+                                                 stringWithFormat:GSL(@"Upload all %lu with "
+                                                                      @"GoToHP"),
+                                                                  (unsigned long)self.assets.count]
+                                       style:UIAlertActionStyleDefault
+                                     handler:^(UIAlertAction *action) {
+                                         [self uploadAssets:self.assets];
+                                     }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Check all with Google…")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                    [self askToCheck:self.assets];
+                                                }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Refresh")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self reload];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    GSPresentSheet(self, sheet, item);
+}
+- (void)uploadAssets:(NSArray<PHAsset *> *)assets {
+    __weak GSNotBackedUpController *weak = self;
+    GSUploadAssets(self, assets, ^(NSDictionary *state) {
+        GSNotBackedUpController *strong = weak;
+        if (!strong)
+            return;
+        if ([state[@"active"] boolValue])
+            strong.summary =
+                [NSString stringWithFormat:GSL(@"Queued %lu / %lu · Failed %lu · Remaining %lu"),
+                                           [state[@"queued"] unsignedLongValue],
+                                           [state[@"total"] unsignedLongValue],
+                                           [state[@"failed"] unsignedLongValue],
+                                           [state[@"remaining"] unsignedLongValue]];
+        else {
+            strong.summary = GSL(@"Queued. Uploads continue while the app is open.");
+            [strong reload];
+        }
+        [strong.tableView reloadData];
+    });
+}
+- (void)askToCheck:(NSArray<PHAsset *> *)assets {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:GSL(@"Check with Google")
+                         message:GSL(@"Each item is read and its exact file fingerprint is looked "
+                                     @"up in your Google Photos library. Nothing is uploaded or "
+                                     @"changed. An item edited in a different way than the copy "
+                                     @"in Google Photos is reported as not found.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Only items on this iPhone")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self check:assets allowNetwork:NO];
+                                            }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Include items stored in iCloud")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self check:assets allowNetwork:YES];
+                                            }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)check:(NSArray<PHAsset *> *)assets allowNetwork:(BOOL)allowNetwork {
+    if (self.checking || !assets.count)
+        return;
+    self.checking = YES;
+    self.stopRequested = NO;
+    GSKeepAwake(YES);
+    NSArray *selection = [assets copy];
+    __weak GSNotBackedUpController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        NSString *problem = nil;
+        for (PHAsset *asset in selection) {
+            @autoreleasepool {
+                GSNotBackedUpController *strong = weak;
+                if (!strong || strong.stopRequested)
+                    break;
+                NSError *error = nil;
+                GSLibraryStatus status = GSCheckAssetWithGoogle(
+                    asset, allowNetwork,
+                    ^BOOL {
+                        return weak == nil || weak.stopRequested;
+                    },
+                    &error);
+                checked++;
+                if (status == GSLibraryStatusVerified)
+                    found++;
+                else if (status == GSLibraryStatusMissing)
+                    missing++;
+                else {
+                    unavailable++;
+                    if ([error.domain isEqual:@"Gunshot"] && error.code == 1) {
+                        problem = error.localizedDescription; // The queue is unreachable.
+                        break;
+                    }
+                }
+                if (checked % 25 == 0)
+                    [GSAuditStore.shared save];
+                NSString *line = [NSString
+                    stringWithFormat:GSL(@"Checked %lu of %lu · In Google Photos %lu · Not found "
+                                         @"%lu · Could not check %lu"),
+                                     (unsigned long)checked, (unsigned long)selection.count,
+                                     (unsigned long)found, (unsigned long)missing,
+                                     (unsigned long)unavailable];
+                NSString *identifier = asset.localIdentifier;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    GSNotBackedUpController *view = weak;
+                    view.summary = line;
+                    if (status != GSLibraryStatusNone)
+                        view.statuses[identifier] = @(status);
+                    [view.tableView reloadData];
+                });
+            }
+        }
+        [GSAuditStore.shared save];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwake(NO);
+            GSNotBackedUpController *view = weak;
+            if (!view)
+                return;
+            view.checking = NO;
+            if (problem)
+                GSShowMessage(view, GSL(@"Check with Google"), problem);
+            NSString *result = view.summary;
+            [view reload];
+            view.summary = result;
+        });
+    });
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.assets.count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.summary;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return GSL(@"Items uploaded by Google Photos' own backup are recognized only after Check with "
+               @"Google. Uploads made with GoToHP before this update are matched by file name "
+               @"and date.");
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"asset"];
+    PHAsset *asset = self.assets[path.row];
+    GSLibraryStatus status = [self.statuses[asset.localIdentifier] integerValue];
+    cell.textLabel.text =
+        [NSString stringWithFormat:@"%@ · %@", GSKindText(asset), GSDateText(asset.creationDate)];
+    cell.detailTextLabel.text = GSLibraryStatusText(status);
+    cell.detailTextLabel.textColor =
+        status == GSLibraryStatusFailed || status == GSLibraryStatusMissing
+            ? UIColor.systemRedColor
+            : UIColor.secondaryLabelColor;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    GSLoadThumbnail(self.images, asset, cell);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    PHAsset *asset = self.assets[path.row];
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:GSDateText(asset.creationDate)
+                                            message:nil
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    if (!self.checking) {
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload with GoToHP")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                    [self uploadAssets:@[ asset ]];
+                                                }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Check with Google…")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                    [self askToCheck:@[ asset ]];
+                                                }]];
+    }
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:GSL(@"Photo details")
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction *action) {
+                                     [self.navigationController
+                                         pushViewController:[[GSPhotoDetailsController alloc]
+                                                                initWithAsset:asset]
+                                                   animated:YES];
+                                 }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:path];
+    if (sheet.popoverPresentationController && cell) {
+        sheet.popoverPresentationController.sourceView = cell;
+        sheet.popoverPresentationController.sourceRect = cell.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Free up space
+
+@interface GSFreeUpSpaceController ()
+@property (nonatomic, strong) NSArray<PHAsset *> *assets;
+@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *reasons;
+@property (nonatomic, strong) NSMutableSet<NSString *> *selected;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic) BOOL keepFavorites;
+@property (nonatomic) BOOL loading;
+@property (nonatomic) long long selectedBytes;
+@property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *sizes;
+// GoToHP uploads without proof yet: made before identifiers were recorded (matched
+// by name and date) or changed after the upload. Check with Google can prove them.
+@property (nonatomic, strong) NSArray<PHAsset *> *unverified;
+@property (nonatomic) BOOL checking;
+@property (nonatomic) BOOL stopRequested;
+@property (nonatomic, copy) NSString *checkLine;
+@end
+@implementation GSFreeUpSpaceController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Free up space");
+    self.images = [PHCachingImageManager new];
+    self.assets = @[];
+    self.unverified = @[];
+    self.selected = [NSMutableSet set];
+    self.keepFavorites = YES;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 72;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:GSL(@"Delete")
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(confirmDelete)];
+    self.navigationItem.rightBarButtonItem.tintColor = UIColor.systemRedColor;
+    [self reload];
+}
+- (void)reload {
+    if (self.loading)
+        return;
+    if (!GSLibraryAccess()) {
+        self.summary = GSL(@"Allow access to your photo library.");
+        [self.tableView reloadData];
+        return;
+    }
+    self.loading = YES;
+    self.summary = GSL(@"Checking your library…");
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    [self.tableView reloadData];
+    BOOL keepFavorites = self.keepFavorites;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
+        PHFetchResult<PHAsset *> *library = GSFetchLibrary();
+        NSMutableArray *candidates = [NSMutableArray array];
+        NSMutableDictionary *reasons = [NSMutableDictionary dictionary];
+        NSMutableDictionary *sizes = [NSMutableDictionary dictionary];
+        NSMutableArray *unverified = [NSMutableArray array];
+        for (NSUInteger i = 0; history && i < library.count; i++) {
+            @autoreleasepool {
+                PHAsset *asset = library[i];
+                if (keepFavorites && asset.isFavorite)
+                    continue;
+                NSString *reason = nil;
+                BOOL full = NO;
+                NSTimeInterval uploaded = [history exactUploadTimeForAsset:asset fullQuality:&full];
+                // Proof required: an upload of exactly this asset at full quality, not
+                // edited afterwards, or an exact match found by Check with Google.
+                if (uploaded > 0 && full &&
+                    asset.modificationDate.timeIntervalSince1970 <= uploaded + 60)
+                    reason =
+                        [NSString stringWithFormat:GSL(@"Uploaded by GoToHP on %@"),
+                                                   GSDateText([NSDate
+                                                       dateWithTimeIntervalSince1970:uploaded])];
+                else if ([GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusVerified)
+                    reason = GSL(@"In Google Photos (checked)");
+                if (!reason) {
+                    BOOL earlier = (uploaded > 0 && full) ||
+                                   (uploaded <= 0 &&
+                                    [history statusForAsset:asset] == GSLibraryStatusUploaded);
+                    if (earlier &&
+                        [GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusNone)
+                        [unverified addObject:asset];
+                    continue;
+                }
+                [candidates addObject:asset];
+                reasons[asset.localIdentifier] = reason;
+                long long size = GSAssetSize(asset);
+                sizes[asset.localIdentifier] = @(size);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.loading = NO;
+            self.assets = candidates;
+            self.reasons = reasons;
+            self.sizes = sizes;
+            self.unverified = unverified;
+            [self.selected removeAllObjects];
+            for (PHAsset *asset in candidates)
+                [self.selected addObject:asset.localIdentifier];
+            self.summary = history ? nil
+                                   : GSL(@"GoToHP request failed. Check the account, storage and "
+                                         @"queue in this app.");
+            [self updateSelection];
+        });
+    });
+}
+- (void)updateSelection {
+    long long bytes = 0;
+    for (NSString *identifier in self.selected)
+        bytes += [self.sizes[identifier] longLongValue];
+    self.selectedBytes = bytes;
+    self.navigationItem.rightBarButtonItem.enabled = self.selected.count > 0 && !self.loading;
+    [self.tableView reloadData];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0)
+        return (self.unverified.count || self.checking) ? 2 : 1;
+    return self.assets.count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return GSL(@"Only items with proof of a full-quality copy are listed: an upload of exactly "
+                   @"this item by GoToHP that it was not edited after, or an exact match found by "
+                   @"Check with Google. Storage saver uploads are not listed.");
+    if (self.loading || self.assets.count)
+        return nil;
+    return self.unverified.count
+               ? GSL(@"Nothing is proven to be in Google Photos yet. Tap Check with Google above "
+                     @"to confirm the items GoToHP uploaded earlier.")
+               : GSL(@"Nothing to delete yet. Items appear here after GoToHP uploads them in "
+                     @"original quality, or after Check with Google (in Not backed up) finds "
+                     @"them in your library.");
+}
+- (void)toggleCheck {
+    if (self.checking) {
+        self.stopRequested = YES;
+        return;
+    }
+    NSArray<PHAsset *> *selection = [self.unverified copy];
+    if (!selection.count)
+        return;
+    self.checking = YES;
+    self.stopRequested = NO;
+    self.checkLine = GSL(@"Checking your library…");
+    [self.tableView reloadData];
+    GSKeepAwake(YES);
+    __weak GSFreeUpSpaceController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        NSString *problem = nil;
+        for (PHAsset *asset in selection) {
+            @autoreleasepool {
+                if (weak == nil || weak.stopRequested)
+                    break;
+                NSError *error = nil;
+                // Items stored only in iCloud take little space here; they are skipped.
+                GSLibraryStatus status = GSCheckAssetWithGoogle(
+                    asset, NO,
+                    ^BOOL {
+                        return weak == nil || weak.stopRequested;
+                    },
+                    &error);
+                checked++;
+                if (status == GSLibraryStatusVerified)
+                    found++;
+                else if (status == GSLibraryStatusMissing)
+                    missing++;
+                else {
+                    unavailable++;
+                    if ([error.domain isEqual:@"Gunshot"] && error.code == 1) {
+                        problem = error.localizedDescription;
+                        break;
+                    }
+                }
+                if (checked % 25 == 0)
+                    [GSAuditStore.shared save];
+                NSString *line = [NSString
+                    stringWithFormat:GSL(@"Checked %lu of %lu · In Google Photos %lu · Not found "
+                                         @"%lu · Could not check %lu"),
+                                     (unsigned long)checked, (unsigned long)selection.count,
+                                     (unsigned long)found, (unsigned long)missing,
+                                     (unsigned long)unavailable];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weak.checkLine = line;
+                    [weak.tableView reloadData];
+                });
+            }
+        }
+        [GSAuditStore.shared save];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwake(NO);
+            GSFreeUpSpaceController *view = weak;
+            if (!view)
+                return;
+            view.checking = NO;
+            if (problem)
+                GSShowMessage(view, GSL(@"Check with Google"), problem);
+            [view reload];
+        });
+    });
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0)
+        return self.summary;
+    return [NSString stringWithFormat:GSL(@"%lu selected · %@"), (unsigned long)self.selected.count,
+                                      GSBytes(self.selectedBytes)];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    if (path.section == 0 && path.row == 1) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"check"];
+        if (!cell)
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"check"];
+        cell.textLabel.numberOfLines = 0;
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.textLabel.textColor = self.view.tintColor;
+        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.shield"];
+        if (self.checking) {
+            cell.textLabel.text = GSL(@"Stop checking");
+            cell.detailTextLabel.text = self.checkLine;
+        } else {
+            cell.textLabel.text = [NSString stringWithFormat:GSL(@"Check %lu more with Google"),
+                                                             (unsigned long)self.unverified.count];
+            cell.detailTextLabel.text =
+                GSL(@"GoToHP uploaded these earlier, or they changed after the upload. Each item "
+                    @"on this iPhone is read and looked up by its exact fingerprint; nothing is "
+                    @"uploaded. Matches are added to this list.");
+        }
+        return cell;
+    }
+    if (path.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"favorites"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                          reuseIdentifier:@"favorites"];
+            UISwitch *toggle = [UISwitch new];
+            [toggle addTarget:self
+                          action:@selector(favoritesChanged:)
+                forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        cell.textLabel.text = GSL(@"Keep favorites");
+        ((UISwitch *)cell.accessoryView).on = self.keepFavorites;
+        return cell;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"asset"];
+    PHAsset *asset = self.assets[path.row];
+    cell.textLabel.text = [NSString
+        stringWithFormat:@"%@ · %@ · %@", GSKindText(asset), GSDateText(asset.creationDate),
+                         GSBytes([self.sizes[asset.localIdentifier] longLongValue])];
+    cell.detailTextLabel.text = self.reasons[asset.localIdentifier];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.accessoryType = [self.selected containsObject:asset.localIdentifier]
+                             ? UITableViewCellAccessoryCheckmark
+                             : UITableViewCellAccessoryNone;
+    GSLoadThumbnail(self.images, asset, cell);
+    return cell;
+}
+- (void)favoritesChanged:(UISwitch *)toggle {
+    self.keepFavorites = toggle.on;
+    if (!self.checking)
+        [self reload];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 0) {
+        if (path.row == 1)
+            [self toggleCheck];
+        return;
+    }
+    NSString *identifier = self.assets[path.row].localIdentifier;
+    if ([self.selected containsObject:identifier])
+        [self.selected removeObject:identifier];
+    else
+        [self.selected addObject:identifier];
+    [self updateSelection];
+}
+- (void)confirmDelete {
+    NSMutableArray *chosen = [NSMutableArray array];
+    for (PHAsset *asset in self.assets)
+        if ([self.selected containsObject:asset.localIdentifier])
+            [chosen addObject:asset];
+    if (!chosen.count)
+        return;
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:GSL(@"Delete %lu items from this "
+                                                                @"iPhone?"),
+                                                            (unsigned long)chosen.count]
+                         message:GSL(@"They move to Recently Deleted for 30 days. If iCloud "
+                                     @"Photos is on, they are also removed from iCloud and your "
+                                     @"other devices. The copies in Google Photos stay.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Delete")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+                                                GSDeleteAssets(chosen,
+                                                               ^(BOOL deleted, NSError *error) {
+                                                                   [self reload];
+                                                               });
+                                            }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Duplicates
+
+// Distance below which two photos count as near-identical. Feature prints are
+// scaled to unit length first (Vision revision 1 prints are not), so distances
+// run from 0 (same) to 2 whatever revision the device uses.
+static const float GSDuplicateDistance = 0.35f;
+// Only photos taken within this many seconds of each other are compared.
+static const NSTimeInterval GSDuplicateWindow = 120;
+
+@interface GSDuplicatesController ()
+@property (nonatomic, strong) NSArray<NSArray<PHAsset *> *> *groups;
+@property (nonatomic, strong) NSMutableSet<NSString *> *selected;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic) BOOL scanning;
+@property (atomic) BOOL stopRequested;
+@end
+
+@implementation GSDuplicatesController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Duplicates");
+    self.images = [PHCachingImageManager new];
+    self.groups = @[];
+    self.selected = [NSMutableSet set];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 72;
+    self.summary = GSL(@"Choose how many recent photos to scan.");
+    [self updateButtons];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    static NSString *const shown = @"shown";
+    if (!objc_getAssociatedObject(self, (__bridge const void *)shown)) {
+        objc_setAssociatedObject(self, (__bridge const void *)shown, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self chooseScope:nil];
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController)
+        self.stopRequested = YES;
+}
+- (void)updateButtons {
+    UIBarButtonItem *scan =
+        [[UIBarButtonItem alloc] initWithTitle:self.scanning ? GSL(@"Stop") : GSL(@"Scan")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(chooseScope:)];
+    UIBarButtonItem *remove = [[UIBarButtonItem alloc] initWithTitle:GSL(@"Delete")
+                                                               style:UIBarButtonItemStyleDone
+                                                              target:self
+                                                              action:@selector(confirmDelete)];
+    remove.tintColor = UIColor.systemRedColor;
+    remove.enabled = !self.scanning && self.selected.count > 0;
+    self.navigationItem.rightBarButtonItems = @[ remove, scan ];
+}
+- (void)chooseScope:(UIBarButtonItem *)item {
+    if (self.scanning) {
+        self.stopRequested = YES;
+        return;
+    }
+    if (!GSLibraryAccess()) {
+        self.summary = GSL(@"Allow access to your photo library.");
+        [self.tableView reloadData];
+        return;
+    }
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:GSL(@"Find duplicates")
+                                            message:GSL(@"Photos taken within two minutes of "
+                                                        @"each other are compared on this "
+                                                        @"iPhone. Nothing is uploaded.")
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSNumber *limit in @[ @1000, @5000, @0 ]) {
+        NSString *title = limit.integerValue ? [NSString stringWithFormat:GSL(@"Last %lu photos"),
+                                                                          limit.unsignedLongValue]
+                                             : GSL(@"All photos");
+        [sheet addAction:[UIAlertAction actionWithTitle:title
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                    [self scan:limit.unsignedIntegerValue];
+                                                }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    GSPresentSheet(self, sheet, item ?: self.navigationItem.rightBarButtonItems.lastObject);
+}
+// Returns the photo's feature print scaled to unit length, or nil.
+static NSData *GSFeaturePrint(PHAsset *asset, PHImageManager *manager) {
+    PHImageRequestOptions *options = [PHImageRequestOptions new];
+    options.synchronous = YES;
+    options.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    options.resizeMode = PHImageRequestOptionsResizeModeFast;
+    options.networkAccessAllowed = NO; // Local previews are enough to compare.
+    __block UIImage *image = nil;
+    [manager requestImageForAsset:asset
+                       targetSize:CGSizeMake(299, 299)
+                      contentMode:PHImageContentModeAspectFit
+                          options:options
+                    resultHandler:^(UIImage *result, NSDictionary *info) {
+                        image = result;
+                    }];
+    CGImageRef cgImage = image.CGImage;
+    if (!cgImage)
+        return nil;
+    VNGenerateImageFeaturePrintRequest *request = [VNGenerateImageFeaturePrintRequest new];
+    // Revision 2 (iOS 17+) is more accurate; its constant is missing from older SDKs.
+    if (@available(iOS 17.0, *)) {
+        if ([VNGenerateImageFeaturePrintRequest.supportedRevisions containsIndex:2])
+            request.revision = 2;
+    }
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:cgImage
+                                                                            options:@{}];
+    if (![handler performRequests:@[ request ] error:nil])
+        return nil;
+    VNFeaturePrintObservation *print = (VNFeaturePrintObservation *)request.results.firstObject;
+    NSUInteger count = print.elementCount;
+    NSData *data = print.data;
+    if (![print isKindOfClass:VNFeaturePrintObservation.class] || count == 0)
+        return nil;
+    NSMutableData *vector = [NSMutableData dataWithLength:count * sizeof(float)];
+    float *out = vector.mutableBytes;
+    if (print.elementType == VNElementTypeFloat && data.length >= count * sizeof(float)) {
+        memcpy(out, data.bytes, count * sizeof(float));
+    } else if (print.elementType == VNElementTypeDouble && data.length >= count * sizeof(double)) {
+        const double *in = data.bytes;
+        for (NSUInteger i = 0; i < count; i++)
+            out[i] = (float)in[i];
+    } else {
+        return nil;
+    }
+    double norm = 0;
+    for (NSUInteger i = 0; i < count; i++)
+        norm += (double)out[i] * out[i];
+    if (norm <= 0)
+        return nil;
+    float scale = (float)(1.0 / sqrt(norm));
+    for (NSUInteger i = 0; i < count; i++)
+        out[i] *= scale;
+    return vector;
+}
+static float GSPrintDistance(NSData *a, NSData *b) {
+    if (a.length != b.length)
+        return FLT_MAX;
+    const float *x = a.bytes, *y = b.bytes;
+    NSUInteger count = a.length / sizeof(float);
+    double sum = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        double d = (double)x[i] - y[i];
+        sum += d * d;
+    }
+    return (float)sqrt(sum);
+}
+- (void)scan:(NSUInteger)limit {
+    if (self.scanning)
+        return;
+    self.scanning = YES;
+    self.stopRequested = NO;
+    self.groups = @[];
+    [self.selected removeAllObjects];
+    [self updateButtons];
+    GSKeepAwake(YES);
+    __weak GSDuplicatesController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        PHFetchOptions *options = [PHFetchOptions new];
+        options.sortDescriptors = @[ [NSSortDescriptor sortDescriptorWithKey:@"creationDate"
+                                                                   ascending:NO] ];
+        options.predicate =
+            [NSPredicate predicateWithFormat:@"mediaType == %d", PHAssetMediaTypeImage];
+        if (limit)
+            options.fetchLimit = limit;
+        PHFetchResult<PHAsset *> *photos = [PHAsset fetchAssetsWithOptions:options];
+        PHImageManager *manager = [PHImageManager defaultManager];
+        NSUInteger count = photos.count;
+        // Union-find over indices of photos that look the same.
+        NSMutableArray<NSNumber *> *parent = [NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i = 0; i < count; i++)
+            [parent addObject:@(i)];
+        NSUInteger (^root)(NSUInteger) = ^NSUInteger(NSUInteger i) {
+            while (parent[i].unsignedIntegerValue != i)
+                i = parent[i].unsignedIntegerValue;
+            return i;
+        };
+        NSMutableArray *window = [NSMutableArray array]; // @[index, date, print]
+        NSTimeInterval lastUpdate = 0;
+        NSUInteger processed = 0;
+        for (NSUInteger i = 0; i < count; i++) {
+            @autoreleasepool {
+                if (weak == nil || weak.stopRequested)
+                    break;
+                PHAsset *asset = photos[i];
+                NSDate *date = asset.creationDate ?: [NSDate distantPast];
+                while (window.count &&
+                       [window.firstObject[1] timeIntervalSinceDate:date] > GSDuplicateWindow)
+                    [window removeObjectAtIndex:0];
+                NSData *print = GSFeaturePrint(asset, manager);
+                processed++;
+                if (print) {
+                    for (NSArray *other in window) {
+                        if (GSPrintDistance(print, other[2]) <= GSDuplicateDistance) {
+                            NSUInteger a = root(i), b = root([other[0] unsignedIntegerValue]);
+                            if (a != b)
+                                parent[a] = @(b);
+                        }
+                    }
+                    [window addObject:@[ @(i), date, print ]];
+                }
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (now - lastUpdate > 0.3) {
+                    lastUpdate = now;
+                    NSString *line =
+                        [NSString stringWithFormat:GSL(@"Scanning %lu of %lu photos…"),
+                                                   (unsigned long)processed, (unsigned long)count];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        weak.summary = line;
+                        [weak.tableView reloadData];
+                    });
+                }
+            }
+        }
+        NSMutableDictionary<NSNumber *, NSMutableArray<PHAsset *> *> *byRoot =
+            [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < processed; i++) {
+            NSNumber *key = @(root(i));
+            if (!byRoot[key])
+                byRoot[key] = [NSMutableArray array];
+            [byRoot[key] addObject:photos[i]];
+        }
+        NSMutableArray *groups = [NSMutableArray array];
+        for (NSMutableArray<PHAsset *> *group in byRoot.allValues) {
+            if (group.count < 2)
+                continue;
+            // Keep the favorite, then the largest, then the oldest.
+            [group sortUsingComparator:^NSComparisonResult(PHAsset *a, PHAsset *b) {
+                if (a.isFavorite != b.isFavorite)
+                    return a.isFavorite ? NSOrderedAscending : NSOrderedDescending;
+                NSUInteger pa = a.pixelWidth * a.pixelHeight, pb = b.pixelWidth * b.pixelHeight;
+                if (pa != pb)
+                    return pa > pb ? NSOrderedAscending : NSOrderedDescending;
+                return [a.creationDate compare:b.creationDate];
+            }];
+            [groups addObject:group];
+        }
+        [groups
+            sortUsingComparator:^NSComparisonResult(NSArray<PHAsset *> *a, NSArray<PHAsset *> *b) {
+                NSDate *first = a.firstObject.creationDate ?: NSDate.distantPast,
+                       *second = b.firstObject.creationDate ?: NSDate.distantPast;
+                return [second compare:first];
+            }];
+        BOOL stopped = processed < count;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwake(NO);
+            GSDuplicatesController *view = weak;
+            if (!view)
+                return;
+            view.scanning = NO;
+            view.groups = groups;
+            for (NSArray<PHAsset *> *group in groups)
+                for (NSUInteger k = 1; k < group.count; k++)
+                    [view.selected addObject:group[k].localIdentifier];
+            NSUInteger extra = view.selected.count;
+            view.summary =
+                groups.count
+                    ? [NSString stringWithFormat:GSL(@"%lu groups · %lu extra copies selected. "
+                                                     @"The first photo of each group is kept."),
+                                                 (unsigned long)groups.count, (unsigned long)extra]
+                    : GSL(@"No duplicates found.");
+            if (stopped)
+                view.summary = [view.summary
+                    stringByAppendingFormat:@"\n%@",
+                                            [NSString
+                                                stringWithFormat:GSL(@"Stopped after %lu of %lu "
+                                                                     @"photos."),
+                                                                 (unsigned long)processed,
+                                                                 (unsigned long)count]];
+            [view updateButtons];
+            [view.tableView reloadData];
+        });
+    });
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1 + self.groups.count;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 0 : self.groups[section - 1].count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0)
+        return self.summary;
+    return GSDateText(self.groups[section - 1].firstObject.creationDate);
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return GSL(@"Tap a photo to keep or delete it. Deleted photos move to Recently Deleted "
+                   @"for 30 days.");
+    return nil;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"asset"];
+    PHAsset *asset = self.groups[path.section - 1][path.row];
+    BOOL remove = [self.selected containsObject:asset.localIdentifier];
+    cell.textLabel.text = [NSString
+        stringWithFormat:@"%lu × %lu%@", (unsigned long)asset.pixelWidth,
+                         (unsigned long)asset.pixelHeight, asset.isFavorite ? @" · ♥︎" : @""];
+    cell.detailTextLabel.text = remove ? GSL(@"Delete") : GSL(@"Keep");
+    cell.detailTextLabel.textColor = remove ? UIColor.systemRedColor : UIColor.systemGreenColor;
+    cell.accessoryType = remove ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    GSLoadThumbnail(self.images, asset, cell);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 0 || self.scanning)
+        return;
+    NSString *identifier = self.groups[path.section - 1][path.row].localIdentifier;
+    if ([self.selected containsObject:identifier])
+        [self.selected removeObject:identifier];
+    else
+        [self.selected addObject:identifier];
+    [self updateButtons];
+    [tableView reloadSections:[NSIndexSet indexSetWithIndex:path.section]
+             withRowAnimation:UITableViewRowAnimationNone];
+}
+- (void)confirmDelete {
+    NSMutableArray *chosen = [NSMutableArray array];
+    for (NSArray<PHAsset *> *group in self.groups)
+        for (PHAsset *asset in group)
+            if ([self.selected containsObject:asset.localIdentifier])
+                [chosen addObject:asset];
+    if (!chosen.count)
+        return;
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:GSL(@"Delete %lu items from this "
+                                                                @"iPhone?"),
+                                                            (unsigned long)chosen.count]
+                         message:GSL(@"They move to Recently Deleted for 30 days. If iCloud "
+                                     @"Photos is on, they are also removed from iCloud and your "
+                                     @"other devices. Copies already in Google Photos stay.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:GSL(@"Delete")
+                                   style:UIAlertActionStyleDestructive
+                                 handler:^(UIAlertAction *action) {
+                                     GSDeleteAssets(chosen, ^(BOOL deleted, NSError *error) {
+                                         if (!deleted)
+                                             return;
+                                         NSMutableArray *kept = [NSMutableArray array];
+                                         for (NSArray<PHAsset *> *group in self.groups) {
+                                             NSMutableArray *rest = [NSMutableArray array];
+                                             for (PHAsset *asset in group)
+                                                 if (![self.selected
+                                                         containsObject:asset.localIdentifier])
+                                                     [rest addObject:asset];
+                                             if (rest.count > 1)
+                                                 [kept addObject:rest];
+                                         }
+                                         [self.selected removeAllObjects];
+                                         self.groups = kept;
+                                         self.summary = GSL(@"Deleted. They are in "
+                                                            @"Recently Deleted for 30 "
+                                                            @"days.");
+                                         [self updateButtons];
+                                         [self.tableView reloadData];
+                                     });
+                                 }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Problems
+
+static BOOL GSIsProblem(NSDictionary *job) {
+    NSString *state = job[@"state"], *error = job[@"error"];
+    if ([state isEqual:@"failed"])
+        return YES;
+    return [state isEqual:@"pending"] && [error isKindOfClass:NSString.class] &&
+           [@[ @"upload_failed_retrying", @"waiting_for_native_auth" ] containsObject:error];
+}
+
+NSUInteger GSProblemCount(NSArray<NSDictionary *> *jobs) {
+    NSUInteger count = 0;
+    for (NSDictionary *job in jobs)
+        if ([job isKindOfClass:NSDictionary.class] && GSIsProblem(job))
+            count++;
+    return count;
+}
+
+static NSString *GSProblemText(NSDictionary *job) {
+    NSString *error = job[@"error"];
+    NSDictionary *texts = @{
+        @"upload_failed_check_account_and_network" :
+            GSL(@"Upload failed after all retries. Check the account and the network, then "
+                @"retry."),
+        @"commit_outcome_unknown" :
+            GSL(@"The app closed while Google was saving this item. Check Google Photos first; "
+                @"retrying may upload it twice."),
+        @"remote_live_photo_component_exists" :
+            GSL(@"Part of this Live Photo is already in Google Photos, so it cannot be added as a "
+                @"Live Photo."),
+        @"upload_failed_retrying" : GSL(@"Upload failed. Retrying automatically."),
+        @"waiting_for_native_auth" :
+            GSL(@"Waiting for your Google sign-in. Keep Google Photos open."),
+        @"import_interrupted" : GSL(@"Preparation was interrupted. Choose the item again."),
+    };
+    NSString *text = [error isKindOfClass:NSString.class] ? texts[error] : nil;
+    return text ?: GSL(@"Upload failed.");
+}
+
+@interface GSProblemsController ()
+@property (nonatomic, strong) NSArray<NSDictionary *> *problems;
+@property (nonatomic, strong) NSDictionary<NSString *, PHAsset *> *assets;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic) BOOL loading;
+@property (nonatomic) BOOL busy;
+@property (nonatomic, copy) NSString *summary;
+@end
+
+@implementation GSProblemsController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Problems");
+    self.images = [PHCachingImageManager new];
+    self.problems = @[];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 80;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:GSL(@"Retry all")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(retryAll)];
+    [self reload];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    __weak GSProblemsController *weak = self;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:3
+                                                 repeats:YES
+                                                   block:^(NSTimer *timer) {
+                                                       [weak reload];
+                                                   }];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.timer invalidate];
+    self.timer = nil;
+}
+- (void)reload {
+    if (self.loading || self.busy || self.presentedViewController)
+        return;
+    self.loading = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSMutableArray *jobs = [NSMutableArray array];
+        NSInteger cursor = 0;
+        BOOL failed = NO;
+        while (cursor >= 0) {
+            NSDictionary *page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, nil);
+            if (!page) {
+                failed = YES;
+                break;
+            }
+            NSArray *items = page[@"jobs"];
+            if ([items isKindOfClass:NSArray.class])
+                for (NSDictionary *job in items)
+                    if ([job isKindOfClass:NSDictionary.class] && GSIsProblem(job))
+                        [jobs addObject:job];
+            id next = page[@"next"];
+            NSInteger following = [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
+            cursor = following > cursor ? following : -1;
+        }
+        NSMutableArray *identifiers = [NSMutableArray array];
+        for (NSDictionary *job in jobs)
+            if ([job[@"asset"] isKindOfClass:NSString.class] && [job[@"asset"] length])
+                [identifiers addObject:job[@"asset"]];
+        NSMutableDictionary *assets = [NSMutableDictionary dictionary];
+        if (identifiers.count && GSLibraryAccess()) {
+            PHFetchResult *found = [PHAsset fetchAssetsWithLocalIdentifiers:identifiers
+                                                                    options:nil];
+            [found enumerateObjectsUsingBlock:^(PHAsset *asset, NSUInteger i, BOOL *stop) {
+                assets[asset.localIdentifier] = asset;
+            }];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.loading = NO;
+            if (self.busy)
+                return;
+            self.summary =
+                failed ? GSL(@"GoToHP request failed. Check the account, storage and queue in "
+                             @"this app.")
+                : jobs.count ? [NSString stringWithFormat:GSL(@"%lu uploads need attention"),
+                                                          (unsigned long)jobs.count]
+                             : GSL(@"No problems. Every upload finished or is on its way.");
+            BOOL changed = ![self.problems isEqual:jobs];
+            self.problems = jobs;
+            self.assets = assets;
+            self.navigationItem.rightBarButtonItem.enabled = jobs.count > 0;
+            if (changed)
+                [self.tableView reloadData];
+            else
+                [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                              withRowAnimation:UITableViewRowAnimationNone];
+        });
+    });
+}
+- (void)send:(NSDictionary *)request {
+    if (self.busy)
+        return;
+    self.busy = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *error = nil;
+        NSDictionary *reply = GSRequest(request, &error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            if (!reply)
+                GSShowMessage(self, GSL(@"Problems"), error.localizedDescription);
+            [self reload];
+        });
+    });
+}
+- (void)retryAll {
+    [self send:@{@"op" : @"retry_failed"}];
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.problems.count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.summary;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return GSL(@"Retry all retries failed uploads. Items that retry automatically need no action.");
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"job"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"job"];
+    NSDictionary *job = self.problems[path.row];
+    NSArray *resources = job[@"resources"];
+    NSString *name = [resources isKindOfClass:NSArray.class] ? resources.firstObject[@"name"] : nil;
+    cell.textLabel.text = [name isKindOfClass:NSString.class] ? name : GSL(@"Media");
+    NSString *attempts =
+        [NSString stringWithFormat:GSL(@"Attempts: %ld"), (long)[job[@"attempts"] integerValue]];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\n%@", GSProblemText(job), attempts];
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.textColor =
+        [job[@"state"] isEqual:@"failed"] ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    GSLoadThumbnail(self.images, self.assets[job[@"asset"] ?: @""], cell);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    NSDictionary *job = self.problems[path.row];
+    NSString *identifier = job[@"id"];
+    if (![identifier isKindOfClass:NSString.class])
+        return;
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:GSProblemText(job)
+                                            message:nil
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    if ([job[@"state"] isEqual:@"failed"])
+        [sheet addAction:[UIAlertAction
+                             actionWithTitle:GSL(@"Retry")
+                                       style:UIAlertActionStyleDefault
+                                     handler:^(UIAlertAction *action) {
+                                         [self send:@{@"op" : @"retry", @"id" : identifier}];
+                                     }]];
+    PHAsset *asset = self.assets[job[@"asset"] ?: @""];
+    if (asset)
+        [sheet addAction:[UIAlertAction
+                             actionWithTitle:GSL(@"Photo details")
+                                       style:UIAlertActionStyleDefault
+                                     handler:^(UIAlertAction *action) {
+                                         [self.navigationController
+                                             pushViewController:[[GSPhotoDetailsController alloc]
+                                                                    initWithAsset:asset]
+                                                       animated:YES];
+                                     }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Remove from queue")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+                                                [self
+                                                    send:@{@"op" : @"cancel", @"id" : identifier}];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Close")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:path];
+    if (sheet.popoverPresentationController && cell) {
+        sheet.popoverPresentationController.sourceView = cell;
+        sheet.popoverPresentationController.sourceRect = cell.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Photo details
+
+@interface GSPhotoDetailsController ()
+@property (nonatomic, strong) PHAsset *asset;
+@property (nonatomic, strong) NSURL *fileURL;
+@property (nonatomic, strong) NSArray<NSDictionary *> *sections; // title, rows: [[label, value]]
+@end
+
+static NSString *GSNumberText(id value, NSString *format) {
+    if (![value isKindOfClass:NSNumber.class])
+        return nil;
+    return [NSString stringWithFormat:format, [value doubleValue]];
+}
+
+static NSString *GSExposureText(id value) {
+    if (![value isKindOfClass:NSNumber.class] || [value doubleValue] <= 0)
+        return nil;
+    double seconds = [value doubleValue];
+    if (seconds >= 1)
+        return [NSString stringWithFormat:@"%.1f s", seconds];
+    return [NSString stringWithFormat:@"1/%.0f s", 1 / seconds];
+}
+
+static NSString *GSFourCC(FourCharCode code) {
+    char text[5] = {(char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0};
+    for (int i = 0; i < 4; i++)
+        if (text[i] < 32 || text[i] > 126)
+            return [NSString stringWithFormat:@"0x%08x", (unsigned)code];
+    return [NSString stringWithUTF8String:text];
+}
+
+static void GSAddRow(NSMutableArray *rows, NSString *label, id value) {
+    if ([value isKindOfClass:NSNumber.class])
+        value = [value stringValue];
+    if ([value isKindOfClass:NSString.class] && [value length])
+        [rows addObject:@[ label, value ]];
+}
+
+static void GSAddSection(NSMutableArray *sections, NSString *title, NSArray *rows) {
+    if (rows.count)
+        [sections addObject:@{@"title" : title, @"rows" : rows}];
+}
+
+// Image properties from ImageIO: camera, lens, exposure and colour.
+static void GSImageSections(CGImageSourceRef source, NSMutableArray *sections) {
+    if (!source)
+        return;
+    NSDictionary *props =
+        CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) ?: @{};
+    NSDictionary *exif = props[(__bridge NSString *)kCGImagePropertyExifDictionary] ?: @{};
+    NSDictionary *tiff = props[(__bridge NSString *)kCGImagePropertyTIFFDictionary] ?: @{};
+    NSDictionary *aux = props[(__bridge NSString *)kCGImagePropertyExifAuxDictionary] ?: @{};
+    NSDictionary *gps = props[(__bridge NSString *)kCGImagePropertyGPSDictionary] ?: @{};
+    NSMutableArray *camera = [NSMutableArray array];
+    GSAddRow(camera, GSL(@"Make"), tiff[(__bridge NSString *)kCGImagePropertyTIFFMake]);
+    GSAddRow(camera, GSL(@"Model"), tiff[(__bridge NSString *)kCGImagePropertyTIFFModel]);
+    GSAddRow(camera, GSL(@"Lens"),
+             exif[(__bridge NSString *)kCGImagePropertyExifLensModel]
+                 ?: aux[(__bridge NSString *)kCGImagePropertyExifAuxLensModel]);
+    GSAddRow(camera, GSL(@"Focal length"),
+             GSNumberText(exif[(__bridge NSString *)kCGImagePropertyExifFocalLength], @"%.1f mm"));
+    GSAddRow(camera, GSL(@"35 mm equivalent"),
+             GSNumberText(exif[(__bridge NSString *)kCGImagePropertyExifFocalLenIn35mmFilm],
+                          @"%.0f mm"));
+    GSAddRow(camera, GSL(@"Aperture"),
+             GSNumberText(exif[(__bridge NSString *)kCGImagePropertyExifFNumber], @"ƒ/%.1f"));
+    GSAddRow(camera, GSL(@"Shutter speed"),
+             GSExposureText(exif[(__bridge NSString *)kCGImagePropertyExifExposureTime]));
+    NSArray *iso = exif[(__bridge NSString *)kCGImagePropertyExifISOSpeedRatings];
+    if ([iso isKindOfClass:NSArray.class] && iso.count)
+        GSAddRow(camera, @"ISO", [iso.firstObject description]);
+    GSAddRow(camera, GSL(@"Exposure bias"),
+             GSNumberText(exif[(__bridge NSString *)kCGImagePropertyExifExposureBiasValue],
+                          @"%+.1f EV"));
+    id flash = exif[(__bridge NSString *)kCGImagePropertyExifFlash];
+    if ([flash isKindOfClass:NSNumber.class])
+        GSAddRow(camera, GSL(@"Flash"),
+                 ([flash integerValue] & 1) ? GSL(@"Fired") : GSL(@"Did not fire"));
+    GSAddRow(camera, GSL(@"Software"), tiff[(__bridge NSString *)kCGImagePropertyTIFFSoftware]);
+    GSAddSection(sections, GSL(@"Camera"), camera);
+
+    NSMutableArray *image = [NSMutableArray array];
+    id width = props[(__bridge NSString *)kCGImagePropertyPixelWidth],
+       height = props[(__bridge NSString *)kCGImagePropertyPixelHeight];
+    if (width && height)
+        GSAddRow(image, GSL(@"Pixels"), [NSString stringWithFormat:@"%@ × %@", width, height]);
+    GSAddRow(image, GSL(@"Colour model"), props[(__bridge NSString *)kCGImagePropertyColorModel]);
+    GSAddRow(image, GSL(@"Colour profile"),
+             props[(__bridge NSString *)kCGImagePropertyProfileName]);
+    GSAddRow(image, GSL(@"Bit depth"), props[(__bridge NSString *)kCGImagePropertyDepth]);
+    GSAddRow(image, GSL(@"Orientation"), props[(__bridge NSString *)kCGImagePropertyOrientation]);
+    if (@available(iOS 14.1, *)) {
+        NSDictionary *gain = CFBridgingRelease(CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+            source, 0, kCGImageAuxiliaryDataTypeHDRGainMap));
+        if (gain)
+            GSAddRow(image, @"HDR", GSL(@"Yes (gain map)"));
+    }
+    GSAddSection(sections, GSL(@"Image"), image);
+
+    NSMutableArray *place = [NSMutableArray array];
+    id lat = gps[(__bridge NSString *)kCGImagePropertyGPSLatitude],
+       lon = gps[(__bridge NSString *)kCGImagePropertyGPSLongitude];
+    if ([lat isKindOfClass:NSNumber.class] && [lon isKindOfClass:NSNumber.class]) {
+        NSString *ns = gps[(__bridge NSString *)kCGImagePropertyGPSLatitudeRef] ?: @"N";
+        NSString *ew = gps[(__bridge NSString *)kCGImagePropertyGPSLongitudeRef] ?: @"E";
+        GSAddRow(place, GSL(@"Coordinates"),
+                 [NSString stringWithFormat:@"%.5f° %@, %.5f° %@", [lat doubleValue], ns,
+                                            [lon doubleValue], ew]);
+        GSAddRow(place, GSL(@"Altitude"),
+                 GSNumberText(gps[(__bridge NSString *)kCGImagePropertyGPSAltitude], @"%.0f m"));
+    }
+    GSAddSection(sections, GSL(@"Location"), place);
+}
+
+// Video tracks from AVFoundation: codec, size, frame rate, bit rate, HDR and audio.
+static void GSVideoSections(AVAsset *video, NSMutableArray *sections) {
+    if (!video)
+        return;
+    NSMutableArray *rows = [NSMutableArray array];
+    double duration = CMTimeGetSeconds(video.duration);
+    if (isfinite(duration) && duration > 0)
+        GSAddRow(rows, GSL(@"Duration"), [NSString stringWithFormat:@"%.1f s", duration]);
+    for (AVAssetTrack *track in [video tracksWithMediaType:AVMediaTypeVideo]) {
+        CGSize size = CGSizeApplyAffineTransform(track.naturalSize, track.preferredTransform);
+        GSAddRow(rows, GSL(@"Pixels"),
+                 [NSString stringWithFormat:@"%.0f × %.0f", fabs(size.width), fabs(size.height)]);
+        GSAddRow(rows, GSL(@"Frame rate"),
+                 [NSString stringWithFormat:@"%.2f fps", track.nominalFrameRate]);
+        if (track.estimatedDataRate > 0)
+            GSAddRow(rows, GSL(@"Bit rate"),
+                     [NSString stringWithFormat:@"%.1f Mbit/s", track.estimatedDataRate / 1e6]);
+        id description = track.formatDescriptions.firstObject;
+        if (description) {
+            CMFormatDescriptionRef format = (__bridge CMFormatDescriptionRef)description;
+            GSAddRow(rows, GSL(@"Codec"), GSFourCC(CMFormatDescriptionGetMediaSubType(format)));
+            NSString *transfer = (__bridge NSString *)CMFormatDescriptionGetExtension(
+                format, kCMFormatDescriptionExtension_TransferFunction);
+            if ([transfer isKindOfClass:NSString.class])
+                GSAddRow(rows, GSL(@"Transfer function"), transfer);
+        }
+        break;
+    }
+    for (AVAssetTrack *track in [video tracksWithMediaType:AVMediaTypeAudio]) {
+        id description = track.formatDescriptions.firstObject;
+        if (description) {
+            CMAudioFormatDescriptionRef format = (__bridge CMAudioFormatDescriptionRef)description;
+            const AudioStreamBasicDescription *basic =
+                CMAudioFormatDescriptionGetStreamBasicDescription(format);
+            NSString *audio = GSFourCC(CMFormatDescriptionGetMediaSubType(format));
+            if (basic)
+                audio = [audio stringByAppendingFormat:@" · %.0f Hz · %u ch", basic->mSampleRate,
+                                                       (unsigned)basic->mChannelsPerFrame];
+            GSAddRow(rows, GSL(@"Audio"), audio);
+        }
+        break;
+    }
+    GSAddSection(sections, GSL(@"Video"), rows);
+}
+
+@implementation GSPhotoDetailsController
+- (instancetype)initWithAsset:(PHAsset *)asset {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped]))
+        _asset = asset;
+    return self;
+}
+- (instancetype)initWithFileURL:(NSURL *)url {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped]))
+        _fileURL = url;
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Photo details");
+    self.sections = @[ @{@"title" : GSL(@"Reading details…"), @"rows" : @[]} ];
+    self.tableView.allowsSelection = NO;
+    PHAsset *asset = self.asset;
+    NSURL *url = self.fileURL;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *sections = [NSMutableArray array];
+        NSMutableArray *general = [NSMutableArray array];
+        CGImageSourceRef source = NULL;
+        AVAsset *video = nil;
+        if (asset) {
+            PHAssetResource *primary = GSPrimaryResource(asset);
+            GSAddRow(general, GSL(@"File name"), primary.originalFilename);
+            GSAddRow(general, GSL(@"Type"), GSKindText(asset));
+            GSAddRow(general, GSL(@"Format"), primary.uniformTypeIdentifier);
+            GSAddRow(general, GSL(@"Pixels"),
+                     [NSString stringWithFormat:@"%lu × %lu", (unsigned long)asset.pixelWidth,
+                                                (unsigned long)asset.pixelHeight]);
+            long long size = GSAssetSize(asset);
+            if (size > 0)
+                GSAddRow(general, GSL(@"File size"), GSBytes(size));
+            GSAddRow(general, GSL(@"Taken"), GSDateText(asset.creationDate));
+            GSAddRow(general, GSL(@"Edited"),
+                     asset.hasAdjustments ? GSDateText(asset.modificationDate) : nil);
+            GSAddRow(general, GSL(@"Favorite"), asset.isFavorite ? GSL(@"Yes") : nil);
+            GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
+            GSAddRow(general, GSL(@"Backup"),
+                     GSLibraryStatusText(GSStatusForAsset(asset, history)));
+            if (asset.mediaType == PHAssetMediaTypeImage) {
+                PHImageRequestOptions *options = [PHImageRequestOptions new];
+                options.synchronous = YES;
+                options.networkAccessAllowed = YES;
+                options.version = PHImageRequestOptionsVersionCurrent;
+                __block NSData *data = nil;
+                [PHImageManager.defaultManager
+                    requestImageDataAndOrientationForAsset:asset
+                                                   options:options
+                                             resultHandler:^(NSData *result, NSString *type,
+                                                             CGImagePropertyOrientation o,
+                                                             NSDictionary *info) {
+                                                 data = result;
+                                             }];
+                if (data)
+                    source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+            } else if (asset.mediaType == PHAssetMediaTypeVideo) {
+                PHVideoRequestOptions *options = [PHVideoRequestOptions new];
+                options.networkAccessAllowed = YES;
+                options.version = PHVideoRequestOptionsVersionCurrent;
+                dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                __block AVAsset *result = nil;
+                [PHImageManager.defaultManager
+                    requestAVAssetForVideo:asset
+                                   options:options
+                             resultHandler:^(AVAsset *avAsset, AVAudioMix *mix,
+                                             NSDictionary *info) {
+                                 result = avAsset;
+                                 dispatch_semaphore_signal(done);
+                             }];
+                dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+                video = result;
+            }
+        } else if (url) {
+            BOOL scoped = [url startAccessingSecurityScopedResource];
+            NSDictionary *attributes = [url resourceValuesForKeys:@[
+                NSURLFileSizeKey, NSURLContentModificationDateKey, NSURLTypeIdentifierKey
+            ]
+                                                            error:nil];
+            GSAddRow(general, GSL(@"File name"), url.lastPathComponent);
+            GSAddRow(general, GSL(@"Format"), attributes[NSURLTypeIdentifierKey]);
+            if (attributes[NSURLFileSizeKey])
+                GSAddRow(general, GSL(@"File size"),
+                         GSBytes([attributes[NSURLFileSizeKey] longLongValue]));
+            GSAddRow(general, GSL(@"Modified"),
+                     GSDateText(attributes[NSURLContentModificationDateKey]));
+            source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+            if (source && !CGImageSourceGetCount(source)) {
+                CFRelease(source);
+                source = NULL;
+            }
+            if (!source)
+                video = [AVURLAsset URLAssetWithURL:url options:nil];
+            if (scoped)
+                [url stopAccessingSecurityScopedResource];
+        }
+        GSAddSection(sections, GSL(@"File"), general);
+        GSImageSections(source, sections);
+        if (source)
+            CFRelease(source);
+        GSVideoSections(video, sections);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.sections = sections.count ? sections : @[
+                @{@"title" : GSL(@"No details available"),
+                  @"rows" : @[]}
+            ];
+            [self.tableView reloadData];
+        });
+    });
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.sections.count;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return [self.sections[section][@"rows"] count];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sections[section][@"title"];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"value"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                      reuseIdentifier:@"value"];
+    NSArray *row = self.sections[path.section][@"rows"][path.row];
+    cell.textLabel.text = row[0];
+    cell.detailTextLabel.text = row[1];
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
+    return cell;
+}
+- (BOOL)tableView:(UITableView *)tableView shouldShowMenuForRowAtIndexPath:(NSIndexPath *)path {
+    return YES;
+}
+- (BOOL)tableView:(UITableView *)tableView
+     canPerformAction:(SEL)action
+    forRowAtIndexPath:(NSIndexPath *)path
+           withSender:(id)sender {
+    return action == @selector(copy:);
+}
+- (void)tableView:(UITableView *)tableView
+        performAction:(SEL)action
+    forRowAtIndexPath:(NSIndexPath *)path
+           withSender:(id)sender {
+    if (action == @selector(copy:))
+        UIPasteboard.generalPasteboard.string = self.sections[path.section][@"rows"][path.row][1];
+}
+@end
+
+#pragma mark - Share sheet
+
+@interface GSDetailsActivity ()
+@property (nonatomic, strong) id item;
+@end
+
+@implementation GSDetailsActivity
+- (NSString *)activityType {
+    return @"dev.revancedphotos.details";
+}
+- (NSString *)activityTitle {
+    return GSL(@"Photo details");
+}
+- (UIImage *)activityImage {
+    return [UIImage systemImageNamed:@"info.circle"];
+}
+- (BOOL)canPerformWithActivityItems:(NSArray *)items {
+    if (items.count != 1)
+        return NO;
+    id item = items.firstObject;
+    return [item isKindOfClass:PHAsset.class] ||
+           ([item isKindOfClass:NSURL.class] && [item isFileURL]);
+}
+- (void)prepareWithActivityItems:(NSArray *)items {
+    self.item = items.firstObject;
+}
+- (UIViewController *)activityViewController {
+    GSPhotoDetailsController *details =
+        [self.item isKindOfClass:PHAsset.class]
+            ? [[GSPhotoDetailsController alloc] initWithAsset:self.item]
+            : [[GSPhotoDetailsController alloc] initWithFileURL:self.item];
+    details.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(done)];
+    return [[UINavigationController alloc] initWithRootViewController:details];
+}
+- (void)done {
+    [self activityDidFinish:YES];
+}
+@end

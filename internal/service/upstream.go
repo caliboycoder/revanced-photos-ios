@@ -17,6 +17,7 @@ func Initialize(root string) (*Engine, error) {
 		return nil, err
 	}
 	if err = backend.LoadConfig(filepath.Join(root, "credentials.json")); err != nil {
+		e.Close() // Do not leave an opened engine behind (issue #75).
 		return nil, err
 	}
 	return e, nil
@@ -28,6 +29,9 @@ func accountExists(email string) bool {
 		}
 	}
 	return false
+}
+func selectedAccount() string {
+	return (&backend.ConfigManager{}).GetAccounts().Selected
 }
 func (e *Engine) accounts(r Request) (any, error) {
 	g := &backend.ConfigManager{}
@@ -115,6 +119,9 @@ func upload(ctx context.Context, paths []string, account, quality string, cb fun
 	// RAW+JPEG are two independent photos, not a still/movie Live Photo pair.
 	// Keep one durable job and report success only after both commits succeed.
 	opts.PairLivePhotos = false
+	// A retry skips the photos an earlier attempt committed, so the first photo of
+	// the pair is not uploaded twice when the second one failed (issue #74).
+	done := committedParts(ctx)
 	var primaryKey string
 	var completed int64
 	for _, path := range paths {
@@ -122,9 +129,17 @@ func upload(ctx context.Context, paths []string, account, quality string, cb fun
 		if err != nil {
 			return "", err
 		}
-		key, err := backend.GunshotUpload(ctx, []string{path}, opts, &reporter{callback: cb, offset: completed})
-		if err != nil {
-			return "", err
+		name := filepath.Base(path)
+		key := done[name]
+		if key == "" {
+			key, err = backend.GunshotUpload(ctx, []string{path}, opts, &reporter{callback: cb, offset: completed})
+			if err != nil {
+				return "", err
+			}
+			if key == "" {
+				return "", errors.New("commit returned no media key")
+			}
+			cb(Progress{State: "uploading", Uploaded: completed + info.Size(), Part: name, PartKey: key})
 		}
 		if primaryKey == "" {
 			primaryKey = key
@@ -148,4 +163,18 @@ func rawJPEGPair(paths []string) bool {
 		}
 	}
 	return raw == 1 && rendered == 1
+}
+
+// remoteHashExists reports whether the account's library holds an item whose file
+// has exactly this SHA-1. It never uploads or changes anything.
+func remoteHashExists(account string, sha1 []byte) (bool, error) {
+	api, err := backend.NewApi(backend.ApiOptions{Account: account})
+	if err != nil {
+		return false, err
+	}
+	key, err := api.FindRemoteMediaByHash(sha1)
+	if err != nil {
+		return false, err
+	}
+	return key != "", nil
 }

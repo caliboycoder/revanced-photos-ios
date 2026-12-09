@@ -149,8 +149,9 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                         if (!reason && files) {
                             state[@"stage"] = @"queueing";
                             GSRecordBatch(state);
-                            NSString *job =
-                                GSImportFiles(files, batch.account, quality, date, &error);
+                            NSString *job = GSImportFilesForAsset(
+                                files, batch.account, quality, date,
+                                assets ? [item localIdentifier] : nil, &error);
                             if (job) {
                                 processed++;
                                 queued++;

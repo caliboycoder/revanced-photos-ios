@@ -22,8 +22,11 @@ type Engine struct {
 	runner                 Runner
 	online, wifi, charging bool
 	stopped                bool
-	wg                     sync.WaitGroup
-	fault                  bool
+	// offlineTimer stops running uploads once the app has been away (or offline) for
+	// offlineGrace; a quick app switch or network blip does not restart them.
+	offlineTimer *time.Timer
+	wg           sync.WaitGroup
+	fault        bool
 }
 
 func Open(root string, runner Runner) (*Engine, error) {

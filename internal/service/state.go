@@ -71,6 +71,14 @@ func validateState(s State) error {
 		if j.Total != total {
 			return errors.New("invalid persisted resource sizes")
 		}
+		if !validAsset(j.Asset) || j.Completed < 0 {
+			return errors.New("invalid persisted job metadata")
+		}
+		for name, key := range j.Parts {
+			if !names[name] || key == "" || len(key) > 1024 {
+				return errors.New("invalid persisted parts")
+			}
+		}
 	}
 	return nil
 }

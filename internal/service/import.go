@@ -20,6 +20,19 @@ func validID(s string) bool {
 	_, e := hex.DecodeString(s)
 	return e == nil
 }
+
+// validAsset accepts a PhotoKit local identifier ("UUID/L0/001"). Empty means unknown.
+func validAsset(s string) bool {
+	if len(s) > 255 {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 func safeName(s string) bool {
 	return len(s) > 0 && len(s) < 240 && s != "." && s != ".." && filepath.Base(s) == s && !strings.ContainsAny(s, "/\\\x00\n\r")
 }
@@ -27,7 +40,7 @@ func (e *Engine) begin(r Request, owner string) (any, error) {
 	if unfinishedJobs(e.state.Jobs) >= MaxJobs || len(r.Resources) < 1 || len(r.Resources) > 2 {
 		return nil, errRequest
 	}
-	if !validQuality(r.Quality) || r.Account == "" {
+	if !validQuality(r.Quality) || r.Account == "" || !validAsset(r.Asset) {
 		return nil, errRequest
 	}
 	seen := map[string]bool{}
@@ -47,7 +60,7 @@ func (e *Engine) begin(r Request, owner string) (any, error) {
 	if err := os.Mkdir(e.jobDir(id), 0700); err != nil {
 		return nil, err
 	}
-	j := &Job{ID: id, Account: r.Account, Quality: r.Quality, Resources: r.Resources, State: "importing", Created: time.Now().Unix(), Timestamp: r.Timestamp, Total: total, Owner: owner}
+	j := &Job{ID: id, Account: r.Account, Quality: r.Quality, Resources: r.Resources, State: "importing", Created: time.Now().Unix(), Timestamp: r.Timestamp, Total: total, Owner: owner, Asset: r.Asset}
 	for _, f := range r.Resources {
 		file, err := os.OpenFile(filepath.Join(e.jobDir(id), f.Name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
@@ -130,6 +143,14 @@ func (e *Engine) seal(j *Job) (any, error) {
 		if j.Quality == "original" && old.State == "completed" && old.OriginalPolicy == 0 {
 			continue
 		}
+		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State == "failed" {
+			// A failed job is not proof of an upload. Importing the same media again
+			// replaces it instead of being cancelled as its duplicate (issue #73).
+			old.State = "cancelled"
+			old.Error = "superseded"
+			_ = os.RemoveAll(e.jobDir(old.ID))
+			continue
+		}
 		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State != "cancelled" {
 			j.State = "cancelled"
 			if err := e.save(); err != nil {
@@ -140,6 +161,15 @@ func (e *Engine) seal(j *Job) (any, error) {
 		}
 	}
 	j.Fingerprint = fingerprint
+	if j.Asset == "" {
+		// Keep the library link of an earlier, cancelled attempt of the same media.
+		for _, old := range e.state.Jobs {
+			if old.ID != j.ID && old.Fingerprint == fingerprint && old.Asset != "" {
+				j.Asset = old.Asset
+				break
+			}
+		}
+	}
 	j.State = "pending"
 	if err := e.save(); err != nil {
 		return nil, err

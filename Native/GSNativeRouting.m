@@ -146,8 +146,9 @@ static void GSRoute(id localAssets) {
                                                   error:&error];
                         NSArray *files = created ? GSExportAsset(asset, dir, &error) : nil;
                         NSString *job = files && GSImportAuthorized(account, identity)
-                                            ? GSImportFiles(files, account, options[@"quality"],
-                                                            asset.creationDate, &error)
+                                            ? GSImportFilesForAsset(
+                                                  files, account, options[@"quality"],
+                                                  asset.creationDate, asset.localIdentifier, &error)
                                             : nil;
                         [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
                         if (!job) {

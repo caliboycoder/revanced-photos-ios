@@ -105,6 +105,10 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
         assert([NSFileManager.defaultManager fileExistsAtPath:file.path]);
     return @"job";
 }
+NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *quality, NSDate *date,
+                                NSString *asset, NSError **error) {
+    return GSImportFiles(files, account, quality, date, error);
+}
 static NSDictionary *Run(NSArray *ids) {
     __block NSDictionary *done = nil;
     BOOL started = GSStartBatchImport(ids.count, @"picker", YES, GSPhotoIdentifierProvider(ids),

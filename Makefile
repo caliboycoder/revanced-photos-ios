@@ -6,7 +6,7 @@ include sources.mk
 TWEAK_NAME = Gunshot
 Gunshot_FILES = Tweak.xm Shared/IPCClient.m Shared/GSSandboxAccess.m Shared/GSDiscovery.c $(GUNSHOT_HOST_FILES)
 Gunshot_CFLAGS = -fobjc-arc -fblocks -IShared
-Gunshot_FRAMEWORKS = UIKit Foundation CoreGraphics Photos PhotosUI UniformTypeIdentifiers
+Gunshot_FRAMEWORKS = UIKit Foundation CoreGraphics Photos PhotosUI UniformTypeIdentifiers Vision AVFoundation CoreMedia ImageIO
 include $(THEOS_MAKE_PATH)/tweak.mk
 SUBPROJECTS += Daemon
 include $(THEOS_MAKE_PATH)/aggregate.mk

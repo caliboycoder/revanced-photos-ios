@@ -28,6 +28,13 @@ def verify_backup_integration(binary):
         "GSPhotoIdentifierProvider",
     ):
         assert "_" + function in symbols, f"{binary}: missing {function}"
+    # No Objective-C +load: it runs while LiveContainer loads the tweak, before the
+    # app is set up (a +load named by mistake crashed the 2026-12 test build).
+    sections = subprocess.check_output(["otool", "-l", str(binary)], text=True)
+    for section in ("__objc_nlclslist", "__objc_nlcatlist"):
+        assert (
+            section not in sections
+        ), f"{binary}: has an Objective-C +load ({section})"
 
 
 with tempfile.TemporaryDirectory() as d:

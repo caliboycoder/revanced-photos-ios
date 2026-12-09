@@ -29,3 +29,7 @@ FOUNDATION_EXPORT NSDictionary *GSIPCDiagnosticsSnapshot(void);
 // Nonblocking, metadata-only; safe while native authorization is in progress.
 FOUNDATION_EXPORT NSDictionary *GSEmbeddedRuntimeSnapshot(void);
 #endif
+// Keep uploading while the app is in the background, for as long as iOS (or a
+// LiveContainer multitask window) keeps the process running. Off by default.
+FOUNDATION_EXPORT BOOL GSBackgroundUploadsEnabled(void);
+FOUNDATION_EXPORT void GSSetBackgroundUploads(BOOL enabled);
