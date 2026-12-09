@@ -896,8 +896,11 @@ static float GSPrintDistance(NSData *a, NSData *b) {
             }];
             [groups addObject:group];
         }
-        [groups sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
-            return [[b.firstObject creationDate] compare:[a.firstObject creationDate]];
+        [groups sortUsingComparator:^NSComparisonResult(NSArray<PHAsset *> *a,
+                                                        NSArray<PHAsset *> *b) {
+            NSDate *first = a.firstObject.creationDate ?: NSDate.distantPast,
+                   *second = b.firstObject.creationDate ?: NSDate.distantPast;
+            return [second compare:first];
         }];
         BOOL stopped = processed < count;
         dispatch_async(dispatch_get_main_queue(), ^{
