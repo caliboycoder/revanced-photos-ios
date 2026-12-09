@@ -48,6 +48,8 @@ func (e *Engine) Tick() {
 		j.Attempts++
 		j.Uploaded = 0
 		j.Error = ""
+		j.StartedMs = time.Now().UnixMilli()
+		j.DurationMs = 0
 		if e.save() != nil {
 			return
 		}
@@ -114,6 +116,9 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 		e.state.CompletionRevision++
 		j.State = "completed"
 		j.Completed = time.Now().Unix()
+		if j.StartedMs > 0 {
+			j.DurationMs = max(time.Now().UnixMilli()-j.StartedMs, 1)
+		}
 		j.MediaKey = key
 		j.Uploaded = j.Total
 		j.Error = ""
@@ -126,10 +131,15 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	case j.CancelRequested:
 		j.State = "cancelled"
 		j.Error = ""
-	case e.stopped || errors.Is(err, context.Canceled):
-		// Lifecycle / network pauses do not consume the failure retry budget.
+	case e.stopped || errors.Is(err, context.Canceled) || !e.online:
+		// Lifecycle / network pauses do not consume the failure retry budget. A
+		// request that failed while the app was away (its connection was suspended)
+		// is a pause too.
 		if j.Attempts > 0 {
 			j.Attempts--
+		}
+		if !e.stopped {
+			j.Interrupted++
 		}
 		j.State = "pending"
 		j.Error = "paused"
@@ -151,4 +161,34 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	if e.save() == nil && (j.State == "completed" || j.State == "cancelled") {
 		_ = os.RemoveAll(e.jobDir(j.ID))
 	}
+}
+
+// offlineGrace is how long a running upload continues after the app leaves the
+// foreground or the network drops. Uploads are a single request, so stopping one
+// restarts the file from the beginning; a short app switch should not do that.
+var offlineGrace = 20 * time.Second
+
+// scheduleOfflineStop runs with e.mu held after the conditions change.
+func (e *Engine) scheduleOfflineStop() {
+	if e.online {
+		if e.offlineTimer != nil {
+			e.offlineTimer.Stop()
+			e.offlineTimer = nil
+		}
+		return
+	}
+	if e.offlineTimer != nil || len(e.active) == 0 {
+		return
+	}
+	e.offlineTimer = time.AfterFunc(offlineGrace, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.offlineTimer = nil
+		if e.online || e.stopped {
+			return
+		}
+		for _, c := range e.active {
+			c()
+		}
+	})
 }

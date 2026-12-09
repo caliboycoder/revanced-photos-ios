@@ -286,5 +286,10 @@
   "Upload failed": "Upload failed",
   "Uploaded by GoToHP": "Uploaded by GoToHP",
   "Not found in Google Photos": "Not found in Google Photos",
-  "No GoToHP upload": "No GoToHP upload"
+  "No GoToHP upload": "No GoToHP upload",
+  "Nothing is proven to be in Google Photos yet. Tap Check with Google above to confirm the items GoToHP uploaded earlier.": "Nothing is proven to be in Google Photos yet. Tap Check with Google above to confirm the items GoToHP uploaded earlier.",
+  "Nothing to delete yet. Items appear here after GoToHP uploads them in original quality, or after Check with Google (in Not backed up) finds them in your library.": "Nothing to delete yet. Items appear here after GoToHP uploads them in original quality, or after Check with Google (in Not backed up) finds them in your library.",
+  "Check %lu more with Google": "Check %lu more with Google",
+  "GoToHP uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "GoToHP uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.",
+  "Restarted %ld times (app left or network lost)": "Restarted %ld times (app left or network lost)"
 }

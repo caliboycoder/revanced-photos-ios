@@ -79,11 +79,13 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		e.online = r.Online
 		e.wifi = r.WiFi
 		e.charging = r.Charging
-		if !e.online || (e.state.Options.WiFiOnly && !e.wifi) || (e.state.Options.ChargingOnly && !e.charging) {
+		if (e.state.Options.WiFiOnly && !e.wifi) || (e.state.Options.ChargingOnly && !e.charging) {
+			// The user's Wi-Fi / charging rules apply at once (no cellular data).
 			for _, c := range e.active {
 				c()
 			}
 		}
+		e.scheduleOfflineStop()
 		return nil, nil
 	case "configure":
 		if r.Options == nil || !r.Options.valid() {

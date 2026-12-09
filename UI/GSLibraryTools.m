@@ -466,14 +466,20 @@ static void GSKeepAwake(BOOL awake) {
 @property (nonatomic) BOOL loading;
 @property (nonatomic) long long selectedBytes;
 @property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *sizes;
+// GoToHP uploads without proof yet: made before identifiers were recorded (matched
+// by name and date) or changed after the upload. Check with Google can prove them.
+@property (nonatomic, strong) NSArray<PHAsset *> *unverified;
+@property (nonatomic) BOOL checking;
+@property (nonatomic) BOOL stopRequested;
+@property (nonatomic, copy) NSString *checkLine;
 @end
-
 @implementation GSFreeUpSpaceController
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = GSL(@"Free up space");
     self.images = [PHCachingImageManager new];
     self.assets = @[];
+    self.unverified = @[];
     self.selected = [NSMutableSet set];
     self.keepFavorites = YES;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -505,6 +511,7 @@ static void GSKeepAwake(BOOL awake) {
         NSMutableArray *candidates = [NSMutableArray array];
         NSMutableDictionary *reasons = [NSMutableDictionary dictionary];
         NSMutableDictionary *sizes = [NSMutableDictionary dictionary];
+        NSMutableArray *unverified = [NSMutableArray array];
         for (NSUInteger i = 0; history && i < library.count; i++) {
             @autoreleasepool {
                 PHAsset *asset = library[i];
@@ -523,8 +530,15 @@ static void GSKeepAwake(BOOL awake) {
                                                        dateWithTimeIntervalSince1970:uploaded])];
                 else if ([GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusVerified)
                     reason = GSL(@"In Google Photos (checked)");
-                if (!reason)
+                if (!reason) {
+                    BOOL earlier = (uploaded > 0 && full) ||
+                                   (uploaded <= 0 &&
+                                    [history statusForAsset:asset] == GSLibraryStatusUploaded);
+                    if (earlier &&
+                        [GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusNone)
+                        [unverified addObject:asset];
                     continue;
+                }
                 [candidates addObject:asset];
                 reasons[asset.localIdentifier] = reason;
                 long long size = GSAssetSize(asset);
@@ -536,6 +550,7 @@ static void GSKeepAwake(BOOL awake) {
             self.assets = candidates;
             self.reasons = reasons;
             self.sizes = sizes;
+            self.unverified = unverified;
             [self.selected removeAllObjects];
             for (PHAsset *asset in candidates)
                 [self.selected addObject:asset.localIdentifier];
@@ -558,7 +573,91 @@ static void GSKeepAwake(BOOL awake) {
     return 2;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 1 : self.assets.count;
+    if (section == 0)
+        return (self.unverified.count || self.checking) ? 2 : 1;
+    return self.assets.count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return GSL(@"Only items with proof of a full-quality copy are listed: an upload of exactly "
+                   @"this item by GoToHP that it was not edited after, or an exact match found by "
+                   @"Check with Google. Storage saver uploads are not listed.");
+    if (self.loading || self.assets.count)
+        return nil;
+    return self.unverified.count
+               ? GSL(@"Nothing is proven to be in Google Photos yet. Tap Check with Google above "
+                     @"to confirm the items GoToHP uploaded earlier.")
+               : GSL(@"Nothing to delete yet. Items appear here after GoToHP uploads them in "
+                     @"original quality, or after Check with Google (in Not backed up) finds "
+                     @"them in your library.");
+}
+- (void)toggleCheck {
+    if (self.checking) {
+        self.stopRequested = YES;
+        return;
+    }
+    NSArray<PHAsset *> *selection = [self.unverified copy];
+    if (!selection.count)
+        return;
+    self.checking = YES;
+    self.stopRequested = NO;
+    self.checkLine = GSL(@"Checking your library…");
+    [self.tableView reloadData];
+    GSKeepAwake(YES);
+    __weak GSFreeUpSpaceController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        NSString *problem = nil;
+        for (PHAsset *asset in selection) {
+            @autoreleasepool {
+                if (weak == nil || weak.stopRequested)
+                    break;
+                NSError *error = nil;
+                // Items stored only in iCloud take little space here; they are skipped.
+                GSLibraryStatus status = GSCheckAssetWithGoogle(
+                    asset, NO,
+                    ^BOOL {
+                        return weak == nil || weak.stopRequested;
+                    },
+                    &error);
+                checked++;
+                if (status == GSLibraryStatusVerified)
+                    found++;
+                else if (status == GSLibraryStatusMissing)
+                    missing++;
+                else {
+                    unavailable++;
+                    if ([error.domain isEqual:@"Gunshot"] && error.code == 1) {
+                        problem = error.localizedDescription;
+                        break;
+                    }
+                }
+                if (checked % 25 == 0)
+                    [GSAuditStore.shared save];
+                NSString *line = [NSString
+                    stringWithFormat:GSL(@"Checked %lu of %lu · In Google Photos %lu · Not found "
+                                         @"%lu · Could not check %lu"),
+                                     (unsigned long)checked, (unsigned long)selection.count,
+                                     (unsigned long)found, (unsigned long)missing,
+                                     (unsigned long)unavailable];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weak.checkLine = line;
+                    [weak.tableView reloadData];
+                });
+            }
+        }
+        [GSAuditStore.shared save];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwake(NO);
+            GSFreeUpSpaceController *view = weak;
+            if (!view)
+                return;
+            view.checking = NO;
+            if (problem)
+                GSShowMessage(view, GSL(@"Check with Google"), problem);
+            [view reload];
+        });
+    });
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0)
@@ -566,14 +665,30 @@ static void GSKeepAwake(BOOL awake) {
     return [NSString stringWithFormat:GSL(@"%lu selected · %@"), (unsigned long)self.selected.count,
                                       GSBytes(self.selectedBytes)];
 }
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0)
-        return GSL(@"Only items with proof of a full-quality copy are listed: an upload of exactly "
-                   @"this item by GoToHP that it was not edited after, or an exact match found by "
-                   @"Check with Google. Storage saver uploads are not listed.");
-    return nil;
-}
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    if (path.section == 0 && path.row == 1) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"check"];
+        if (!cell)
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"check"];
+        cell.textLabel.numberOfLines = 0;
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.textLabel.textColor = self.view.tintColor;
+        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.shield"];
+        if (self.checking) {
+            cell.textLabel.text = GSL(@"Stop checking");
+            cell.detailTextLabel.text = self.checkLine;
+        } else {
+            cell.textLabel.text = [NSString stringWithFormat:GSL(@"Check %lu more with Google"),
+                                                             (unsigned long)self.unverified.count];
+            cell.detailTextLabel.text =
+                GSL(@"GoToHP uploaded these earlier, or they changed after the upload. Each item "
+                    @"on this iPhone is read and looked up by its exact fingerprint; nothing is "
+                    @"uploaded. Matches are added to this list.");
+        }
+        return cell;
+    }
     if (path.section == 0) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"favorites"];
         if (!cell) {
@@ -608,12 +723,16 @@ static void GSKeepAwake(BOOL awake) {
 }
 - (void)favoritesChanged:(UISwitch *)toggle {
     self.keepFavorites = toggle.on;
-    [self reload];
+    if (!self.checking)
+        [self reload];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
-    if (path.section == 0)
+    if (path.section == 0) {
+        if (path.row == 1)
+            [self toggleCheck];
         return;
+    }
     NSString *identifier = self.assets[path.row].localIdentifier;
     if ([self.selected containsObject:identifier])
         [self.selected removeObject:identifier];

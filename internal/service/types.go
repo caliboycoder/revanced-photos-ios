@@ -56,6 +56,12 @@ type Job struct {
 	// Parts maps a resource name to the media key it was committed as, for jobs that
 	// upload their resources as separate items (RAW+JPEG). A retry skips them.
 	Parts map[string]string `json:"parts,omitempty"`
+	// StartedMs is when the current attempt started (Unix ms); DurationMs is how long
+	// the successful attempt took. Interrupted counts attempts stopped by the app
+	// leaving the foreground or the network going away (each restarts the file).
+	StartedMs   int64 `json:"startedMs,omitempty"`
+	DurationMs  int64 `json:"durationMs,omitempty"`
+	Interrupted int   `json:"interrupted,omitempty"`
 }
 type State struct {
 	CompletionRevision uint64  `json:"completionRevision,omitempty"`

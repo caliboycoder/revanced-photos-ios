@@ -286,5 +286,10 @@
   "Upload failed": "Tải lên không thành công",
   "Uploaded by GoToHP": "Đã tải lên bằng GoToHP",
   "Not found in Google Photos": "Không tìm thấy trong Google Photos",
-  "No GoToHP upload": "Chưa tải lên bằng GoToHP"
+  "No GoToHP upload": "Chưa tải lên bằng GoToHP",
+  "Nothing is proven to be in Google Photos yet. Tap Check with Google above to confirm the items GoToHP uploaded earlier.": "Chưa có mục nào được xác nhận là có trong Google Photos. Nhấn Kiểm tra với Google ở trên để xác nhận các mục GoToHP đã tải lên trước đó.",
+  "Nothing to delete yet. Items appear here after GoToHP uploads them in original quality, or after Check with Google (in Not backed up) finds them in your library.": "Chưa có gì để xóa. Các mục sẽ hiện ở đây sau khi GoToHP tải chúng lên ở chất lượng gốc, hoặc sau khi Kiểm tra với Google (trong Chưa sao lưu) tìm thấy chúng trong thư viện của bạn.",
+  "Check %lu more with Google": "Kiểm tra thêm %lu mục với Google",
+  "GoToHP uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "GoToHP đã tải các mục này lên trước đó, hoặc chúng đã thay đổi sau khi tải lên. Mỗi mục trên iPhone này được đọc và tra cứu theo dấu vân tay chính xác; không có gì được tải lên. Các mục khớp sẽ được thêm vào danh sách này.",
+  "Restarted %ld times (app left or network lost)": "Đã bắt đầu lại %ld lần (rời ứng dụng hoặc mất mạng)"
 }

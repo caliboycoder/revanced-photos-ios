@@ -68,6 +68,14 @@
 @property (nonatomic, copy) NSString *tableLanguage;
 @property (nonatomic, strong) NSIndexPath *sheetSourcePath;
 @end
+static NSString *GSDurationText(NSTimeInterval seconds) {
+    NSDateComponentsFormatter *formatter = [NSDateComponentsFormatter new];
+    formatter.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
+    formatter.allowedUnits = seconds >= 3600 ? NSCalendarUnitHour | NSCalendarUnitMinute
+                             : seconds >= 60 ? NSCalendarUnitMinute | NSCalendarUnitSecond
+                                             : NSCalendarUnitSecond;
+    return [formatter stringFromTimeInterval:MAX(seconds, 1)] ?: @"";
+}
 @implementation GSPanel
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -433,7 +441,7 @@
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (self.settingsMode && section == self.queueSection + 1)
-        return 3;
+        return 1; // GitHub only.
     if (section == 0)
         return 1;
     if (section == self.queueSection)
@@ -779,6 +787,24 @@
                                    [NSByteCountFormatter
                                        stringFromByteCount:total
                                                 countStyle:NSByteCountFormatterCountStyleFile]];
+    // Transfer time and speed: shows whether an upload is slow or keeps restarting.
+    long long started = [job[@"startedMs"] longLongValue],
+              duration = [job[@"durationMs"] longLongValue];
+    if ([state isEqual:@"uploading"] && started > 0 && uploaded > 0)
+        duration = (long long)(NSDate.date.timeIntervalSince1970 * 1000) - started;
+    if (duration > 0 && (uploaded > 0 || [state isEqual:@"completed"])) {
+        long long bytes = [state isEqual:@"completed"] ? total : uploaded;
+        double mbps = bytes * 8.0 / 1000.0 / (double)duration; // bits per ms / 1000 = Mbit/s
+        sizes = [sizes
+            stringByAppendingFormat:@" · %@ · %.1f Mbps", GSDurationText(duration / 1000.0), mbps];
+    }
+    NSInteger interrupted = [job[@"interrupted"] integerValue];
+    if (interrupted > 0)
+        sizes = [sizes
+            stringByAppendingFormat:@"\n%@",
+                                    [NSString stringWithFormat:GSL(@"Restarted %ld times (app left "
+                                                                   @"or network lost)"),
+                                                               (long)interrupted]];
     cell.detailTextLabel.text =
         [NSString stringWithFormat:@"%@ · %@\n%@", states[state ?: @""] ?: GSL(@"Checking status"),
                                    [self qualityTitle:job[@"quality"]], sizes];

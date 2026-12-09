@@ -286,5 +286,10 @@
   "Upload failed": "アップロード失敗",
   "Uploaded by GoToHP": "GoToHP でアップロード済み",
   "Not found in Google Photos": "Google Photos に見つかりません",
-  "No GoToHP upload": "GoToHP アップロードなし"
+  "No GoToHP upload": "GoToHP アップロードなし",
+  "Nothing is proven to be in Google Photos yet. Tap Check with Google above to confirm the items GoToHP uploaded earlier.": "Google フォトにあることがまだ確認されていません。上の「Google で確認」をタップして、GoToHP が以前アップロードした項目を確認してください。",
+  "Nothing to delete yet. Items appear here after GoToHP uploads them in original quality, or after Check with Google (in Not backed up) finds them in your library.": "削除できる項目はまだありません。GoToHP が元の画質でアップロードした項目や、「未バックアップ」の「Google で確認」でライブラリ内に見つかった項目がここに表示されます。",
+  "Check %lu more with Google": "さらに %lu 件を Google で確認",
+  "GoToHP uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "GoToHP が以前アップロードした項目、またはアップロード後に変更された項目です。この iPhone 上の各項目を読み取り、正確なフィンガープリントで照合します。何もアップロードされません。一致した項目はこのリストに追加されます。",
+  "Restarted %ld times (app left or network lost)": "%ld 回やり直し（アプリを離れたかネットワークが切断）"
 }

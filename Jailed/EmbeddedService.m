@@ -88,8 +88,10 @@ static void GSConditions(void) {
 }
 static void GSUpdateBackgroundTask(BOOL background) {
     UIApplication *app = UIApplication.sharedApplication;
-    if (background && GSBackgroundUploadsEnabled() && GSBackgroundTask == UIBackgroundTaskInvalid) {
-        // Ask iOS for the usual extra time after leaving the app; a LiveContainer
+    if (background && GSBackgroundTask == UIBackgroundTaskInvalid) {
+        // Ask iOS for the usual extra time after leaving the app (about 30 s), so a
+        // running upload survives a quick app switch and is otherwise stopped cleanly
+        // after the core's grace period. With background uploads on, a LiveContainer
         // multitask window may keep the process running longer than that.
         GSBackgroundTask = [app beginBackgroundTaskWithName:@"GoToHP uploads"
                                           expirationHandler:^{
@@ -100,8 +102,7 @@ static void GSUpdateBackgroundTask(BOOL background) {
                                                   [app endBackgroundTask:task];
                                           }];
         GSRecord(@{@"backgroundTask" : @(GSBackgroundTask != UIBackgroundTaskInvalid)});
-    } else if ((!background || !GSBackgroundUploadsEnabled()) &&
-               GSBackgroundTask != UIBackgroundTaskInvalid) {
+    } else if (!background && GSBackgroundTask != UIBackgroundTaskInvalid) {
         UIBackgroundTaskIdentifier task = GSBackgroundTask;
         GSBackgroundTask = UIBackgroundTaskInvalid;
         GSRecord(@{@"backgroundTask" : @NO});
