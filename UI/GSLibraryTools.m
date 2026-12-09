@@ -207,7 +207,7 @@ static void GSKeepAwake(BOOL awake) {
     self.summary = GSL(@"Checking your library…");
     [self.tableView reloadData];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        GSHistoryIndex *history = [GSHistoryIndex load];
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
         PHFetchResult<PHAsset *> *library = GSFetchLibrary();
         NSMutableArray *missing = [NSMutableArray array];
         NSMutableDictionary *statuses = [NSMutableDictionary dictionary];
@@ -500,7 +500,7 @@ static void GSKeepAwake(BOOL awake) {
     [self.tableView reloadData];
     BOOL keepFavorites = self.keepFavorites;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        GSHistoryIndex *history = [GSHistoryIndex load];
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
         PHFetchResult<PHAsset *> *library = GSFetchLibrary();
         NSMutableArray *candidates = [NSMutableArray array];
         NSMutableDictionary *reasons = [NSMutableDictionary dictionary];
@@ -1452,7 +1452,7 @@ static void GSVideoSections(AVAsset *video, NSMutableArray *sections) {
             GSAddRow(general, GSL(@"Edited"),
                      asset.hasAdjustments ? GSDateText(asset.modificationDate) : nil);
             GSAddRow(general, GSL(@"Favorite"), asset.isFavorite ? GSL(@"Yes") : nil);
-            GSHistoryIndex *history = [GSHistoryIndex load];
+            GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
             GSAddRow(general, GSL(@"Backup"),
                      GSLibraryStatusText(GSStatusForAsset(asset, history)));
             if (asset.mediaType == PHAssetMediaTypeImage) {

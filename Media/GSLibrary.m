@@ -43,7 +43,7 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
 @end
 
 @implementation GSHistoryIndex
-+ (instancetype)load {
++ (instancetype)fetchFromQueue {
     NSCAssert(!NSThread.isMainThread, @"Load history off main");
     NSMutableDictionary *byAsset = [NSMutableDictionary dictionary];
     NSMutableDictionary *byName = [NSMutableDictionary dictionary];

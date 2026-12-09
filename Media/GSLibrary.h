@@ -17,7 +17,7 @@ typedef NS_ENUM(NSInteger, GSLibraryStatus) {
 // A snapshot of the upload history, matched with library assets.
 @interface GSHistoryIndex : NSObject
 // Loads every history page from the queue. Returns nil when the queue is unavailable.
-+ (instancetype)load;
++ (instancetype)fetchFromQueue;
 @property (nonatomic, readonly) NSUInteger jobCount;
 // Status from GoToHP history only (exact identifier, or name and capture time for
 // uploads made before identifiers were recorded).
