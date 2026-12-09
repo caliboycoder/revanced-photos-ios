@@ -10,7 +10,7 @@ static NSData *Meta(NSDictionary *changes) {
         @"version" : @"0.3.1",
         @"releaseTag" : @"test-updater-1",
         @"commit" : @"0123456789abcdef0123456789abcdef01234567",
-        @"commitTime" : @200,
+        @"commitTime" : @(GS_COMMIT_TIME + 50),
         @"assets" : @{
             @"dylib" : @{
                 @"fileName" : @"GunshotJailed.dylib",
@@ -80,11 +80,11 @@ static void RunOnline(void) {
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
-        // GS_COMMIT_TIME is 150 in this fixture.
         NSDictionary *ok = GSParseMeta(Meta(@{}));
         assert(ok && [ok[@"available"] boolValue] && [ok[@"sizeBytes"] longLongValue] == 1234);
-        assert(![GSParseMeta(Meta(@{@"commitTime" : @100}))[@"available"] boolValue]);
-        assert(![GSParseMeta(Meta(@{@"commitTime" : @150}))[@"available"] boolValue]);
+        assert(![GSParseMeta(Meta(
+            @{@"commitTime" : @(GS_COMMIT_TIME - 50)}))[@"available"] boolValue]);
+        assert(![GSParseMeta(Meta(@{@"commitTime" : @(GS_COMMIT_TIME)}))[@"available"] boolValue]);
         assert(GSParseMeta(Meta(@{
             @"dylib.sha256" : @"BA7816BF8F01CFEA414140DE5DAE2223B00361A3"
                               @"96177A9CB410FF61F20015AD"
