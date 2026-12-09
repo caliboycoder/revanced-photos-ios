@@ -103,22 +103,25 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   # API detection independent of host version
   clang -fobjc-arc -framework Foundation tests/photos_compatibility.m -o .build/photos-compatibility-test
   .build/photos-compatibility-test
-  for version in 7.20.1 7.50.0 7.93.0 8.0.0 unknown; do
-    export GS_TEST_PHOTOS_VERSION="$version"
-    .build/unlimited-storage-test
-    .build/unlimited-storage-test incompatible-abi
-    .build/unlimited-storage-test bento-only
-    .build/native-routing-test
-    .build/silent-jailed-routing-test
-    .build/backup-requests-test
-    .build/photos-integration-test
-    .build/upload-diagnostics-test
-    .build/native-account-test
-    .build/account-menu-test
-    .build/backup-requests-legacy-test
-    .build/photos-integration-legacy-test
-    .build/native-account-legacy-test
-  done
+  # GS_TEST_QUICK=1 (CI) skips re-running the fixtures as older Google Photos versions.
+  if [[ -z "${GS_TEST_QUICK:-}" ]]; then
+    for version in 7.20.1 7.50.0 7.93.0 8.0.0 unknown; do
+      export GS_TEST_PHOTOS_VERSION="$version"
+      .build/unlimited-storage-test
+      .build/unlimited-storage-test incompatible-abi
+      .build/unlimited-storage-test bento-only
+      .build/native-routing-test
+      .build/silent-jailed-routing-test
+      .build/backup-requests-test
+      .build/photos-integration-test
+      .build/upload-diagnostics-test
+      .build/native-account-test
+      .build/account-menu-test
+      .build/backup-requests-legacy-test
+      .build/photos-integration-legacy-test
+      .build/native-account-legacy-test
+    done
+  fi
   # Bulk photo import
   clang -fobjc-arc -framework Foundation -Itests/native-shims Media/GSBatchImport.m tests/batch_import.m -o .build/batch-import-test
   .build/batch-import-test
