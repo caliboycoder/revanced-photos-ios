@@ -124,4 +124,9 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   .build/batch-import-test
   clang -fobjc-arc -framework Foundation -framework UniformTypeIdentifiers -Itests/native-shims Media/GSBatchImport.m Media/GSExporter.m tests/exporter_batch.m -o .build/exporter-batch-test
   .build/exporter-batch-test
+  # Check for updates
+  printf 'int gs_updater_fixture;\n' > .build/updater-fixture.c
+  clang -dynamiclib -arch arm64 .build/updater-fixture.c -o .build/updater-fixture.dylib
+  clang -fobjc-arc -Wall -Werror -DGS_COMMIT=0123456789abcdef -DGS_COMMIT_TIME=150 -DGS_UPDATER_TAG=test-updater-1 -IShared -framework Foundation tests/updater.m -o .build/updater-test
+  .build/updater-test .build/updater-fixture.dylib
 fi

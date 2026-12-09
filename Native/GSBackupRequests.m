@@ -180,8 +180,10 @@ static void GSStart(id request, SEL selector, IMP original) {
             NSDate *prepareDeadline = [NSDate dateWithTimeIntervalSinceNow:24 * 60 * 60];
             while (!error && !transfer.cancelled && !GSCanPrepare(options) &&
                    prepareDeadline.timeIntervalSinceNow > 0) {
-                [NSThread sleepForTimeInterval:1];
-                options = GSRequest(@{@"op" : @"options"}, &error);
+                @autoreleasepool { // Up to a day of one-second polls (issue #77).
+                    [NSThread sleepForTimeInterval:1];
+                    options = GSRequest(@{@"op" : @"options"}, &error);
+                }
             }
             if (!GSCanPrepare(options))
                 error = [NSError errorWithDomain:@"GoToHP.Backup" code:5 userInfo:nil];
@@ -213,8 +215,8 @@ static void GSStart(id request, SEL selector, IMP original) {
                 GSCount(@"authorizationChanged");
             NSString *job =
                 (authorized && files)
-                    ? GSImportFiles(files, destination, options[@"quality"] ?: @"original",
-                                    asset.creationDate, &error)
+                    ? GSImportFilesForAsset(files, destination, options[@"quality"] ?: @"original",
+                                            asset.creationDate, asset.localIdentifier, &error)
                     : nil;
             [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
             transfer.jobID = job;
@@ -251,6 +253,9 @@ static void GSStart(id request, SEL selector, IMP original) {
                 if (!GSNativeIdentityMatches(transfer.identityIdentifier) ||
                     !GSNativeAccountMatches(GSPhotosGetObject(
                         GSPhotosGetObject(request, @"credentials"), @"accountID"))) {
+                    // Issue #77 suggests also checking GSStillAuthorized here. Not done: the
+                    // photo is already uploaded, and failing the request would make Google
+                    // Photos upload it again through its own path.
                     GSCount(@"authorizationChanged");
                     GSFail(request, 2);
                     return;

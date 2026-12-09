@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+type committedPartsKey struct{}
+
+// committedParts returns the resources of a job that an earlier attempt already
+// committed, by file name. Runners skip them so a retry never uploads them again.
+func committedParts(ctx context.Context) map[string]string {
+	parts, _ := ctx.Value(committedPartsKey{}).(map[string]string)
+	return parts
+}
 func (j *Job) resetRetry() {
 	j.State = "pending"
 	j.Attempts = 0
@@ -43,7 +51,11 @@ func (e *Engine) Tick() {
 		if e.save() != nil {
 			return
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		parts := make(map[string]string, len(j.Parts))
+		for name, key := range j.Parts {
+			parts[name] = key
+		}
+		ctx, cancel := context.WithCancel(context.WithValue(context.Background(), committedPartsKey{}, parts))
 		e.active[j.ID] = cancel
 		paths := make([]string, 0, len(j.Resources))
 		for _, f := range j.Resources {
@@ -70,9 +82,24 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 		if p.Total > 0 {
 			j.Total = p.Total
 		}
-		// Byte progress stays in memory; durable phase transitions protect crash recovery.
-		if old != j.State && e.save() != nil {
-			e.active[j.ID]()
+		partSaved := false
+		if p.Part != "" && p.PartKey != "" && j.Parts[p.Part] == "" {
+			for _, r := range j.Resources {
+				if r.Name == p.Part {
+					if j.Parts == nil {
+						j.Parts = map[string]string{}
+					}
+					j.Parts[p.Part] = p.PartKey
+					partSaved = true
+				}
+			}
+		}
+		// Byte progress stays in memory; durable phase transitions and committed
+		// parts protect crash recovery.
+		if (old != j.State || partSaved) && e.save() != nil {
+			if cancel := e.active[j.ID]; cancel != nil {
+				cancel()
+			}
 		}
 	})
 	e.mu.Lock()
@@ -86,6 +113,7 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	case err == nil && key != "":
 		e.state.CompletionRevision++
 		j.State = "completed"
+		j.Completed = time.Now().Unix()
 		j.MediaKey = key
 		j.Uploaded = j.Total
 		j.Error = ""

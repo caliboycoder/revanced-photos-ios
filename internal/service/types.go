@@ -48,6 +48,14 @@ type Job struct {
 	MediaKey        string     `json:"mediaKey,omitempty"`
 	CancelRequested bool       `json:"cancelRequested,omitempty"`
 	Owner           string     `json:"owner"`
+	// Asset is the PhotoKit local identifier the job was exported from, when known.
+	// It links upload history to the photo library (not-backed-up list, free up space).
+	Asset string `json:"asset,omitempty"`
+	// Completed is the Unix time the upload was committed.
+	Completed int64 `json:"completed,omitempty"`
+	// Parts maps a resource name to the media key it was committed as, for jobs that
+	// upload their resources as separate items (RAW+JPEG). A retry skips them.
+	Parts map[string]string `json:"parts,omitempty"`
 }
 type State struct {
 	CompletionRevision uint64  `json:"completionRevision,omitempty"`
@@ -70,12 +78,16 @@ type Request struct {
 	Options   *Options   `json:"options,omitempty"`
 	Cursor    int        `json:"cursor,omitempty"`
 	Online    bool       `json:"online,omitempty"`
+	Asset     string     `json:"asset,omitempty"`
+	Hash      string     `json:"hash,omitempty"`
 	WiFi      bool       `json:"wifi,omitempty"`
 	Charging  bool       `json:"charging,omitempty"`
 }
 type Progress struct {
 	State           string
 	Uploaded, Total int64
+	// Part and PartKey report one committed resource of a multi-item job.
+	Part, PartKey string
 }
 type Runner func(context.Context, []string, string, string, func(Progress)) (string, error)
 

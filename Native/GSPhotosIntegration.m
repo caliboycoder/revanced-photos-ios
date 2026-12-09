@@ -50,8 +50,12 @@ static __weak id GSActiveExtendedPhoto;
 // the controller.
 static _Thread_local void *GSScopeController;
 static _Thread_local BOOL GSCorrectingInit;
-static id (*GSOriginalRowInitSubtitle)(id, SEL, id, id),
-    (*GSOriginalRowInitSubtitleIcon)(id, SEL, id, id, id);
+// Initializers consume the receiver and return +1. The hook and the saved original
+// must say so, or ARC inserts mismatched retains and releases (issue #77).
+static id __attribute__((ns_returns_retained)) (*GSOriginalRowInitSubtitle)(
+    __attribute__((ns_consumed)) id, SEL, id, id);
+static id __attribute__((ns_returns_retained)) (*GSOriginalRowInitSubtitleIcon)(
+    __attribute__((ns_consumed)) id, SEL, id, id, id);
 static const NSUInteger GSRowTextLimit = 128;
 static NSMutableOrderedSet *GSObservedRowClasses;
 static NSMutableOrderedSet *GSPanelTexts, *GSRowTexts, *GSPanelViewClasses;
@@ -590,11 +594,14 @@ static id GSCorrectedInitText(id text, NSString *key) {
         GSCorrectingInit = NO;
     }
 }
-static id GSRowInitSubtitle(id row, SEL selector, id title, id subtitle) {
+static id __attribute__((ns_returns_retained))
+GSRowInitSubtitle(__attribute__((ns_consumed)) id row, SEL selector, id title, id subtitle) {
     return GSOriginalRowInitSubtitle(row, selector, GSCorrectedInitText(title, @"title"),
                                      GSCorrectedInitText(subtitle, @"subtitle"));
 }
-static id GSRowInitSubtitleIcon(id row, SEL selector, id title, id subtitle, id icon) {
+static id __attribute__((ns_returns_retained))
+GSRowInitSubtitleIcon(__attribute__((ns_consumed)) id row, SEL selector, id title, id subtitle,
+                      id icon) {
     return GSOriginalRowInitSubtitleIcon(row, selector, GSCorrectedInitText(title, @"title"),
                                          GSCorrectedInitText(subtitle, @"subtitle"), icon);
 }
@@ -633,7 +640,10 @@ static void GSObserveRow(id row) {
     }
 }
 // Only a controller that already shows the photo as backed up opens the scope.
-static NSUInteger GSEnterDisplay(id controller) {
+// The caller restores *previous when it leaves, so a nested scope never leaves a
+// pointer to a released controller behind (issue #77).
+static NSUInteger GSEnterDisplay(id controller, void **previous) {
+    *previous = GSScopeController;
     id photo = GSPhotosGetObject(controller, @"extendedPhoto");
     if (!GSControllerBackedUp(controller)) {
         if (NSThread.isMainThread && photo && photo == GSActiveExtendedPhoto)
@@ -651,12 +661,15 @@ static id GSBackupRow(id controller, SEL selector, id model, id item, id serverP
                       id storeResult) {
     GSCount(@"stackBackupRows");
     id row = nil;
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previousScope = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previousScope);
     @try {
         row = GSOriginalBackupRow(controller, selector, model, item, serverPhoto, localAsset,
                                   storeResult);
     } @finally {
         GSDisplayScope -= entered;
+        if (entered)
+            GSScopeController = previousScope;
     }
     GSObserveRow(row);
     id photo =
@@ -675,12 +688,15 @@ static id GSBackupRow(id controller, SEL selector, id model, id item, id serverP
     return row;
 }
 static id GSStackModels(id controller, SEL selector, id photo, id item) {
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previousScope = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previousScope);
     id rows = nil;
     @try {
         rows = GSOriginalStackModels(controller, selector, photo, item);
     } @finally {
         GSDisplayScope -= entered;
+        if (entered)
+            GSScopeController = previousScope;
     }
     if (entered)
         GSCorrectRows(controller, rows, YES);
@@ -688,11 +704,14 @@ static id GSStackModels(id controller, SEL selector, id photo, id item) {
 }
 static void GSBackupStatusUI(id controller, SEL selector) {
     GSCount(@"stackBackupUpdates");
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previousScope = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previousScope);
     @try {
         GSOriginalBackupStatusUI(controller, selector);
     } @finally {
         GSDisplayScope -= entered;
+        if (entered)
+            GSScopeController = previousScope;
     }
     GSSchedulePanelCorrection(controller);
     GSCorrectRows(controller, GSPhotosGetObject(controller, @"detailsStackViewModels"), NO);

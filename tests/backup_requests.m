@@ -103,6 +103,10 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
     }
     return @"job";
 }
+NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *quality, NSDate *date,
+                                NSString *asset, NSError **error) {
+    return GSImportFiles(files, account, quality, date, error);
+}
 @interface Credentials : NSObject
 @property (nonatomic, strong) id accountID;
 @end

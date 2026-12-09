@@ -3,11 +3,18 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # A docs-only change must not publish a release that Check for updates offers.
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
         description: 'Existing v* tag to rebuild and publish (leave empty for build only)'
+        required: false
+        type: string
+        default: ''
+      test_tag:
+        description: 'New test-* tag: publish a test pre-release whose dylib checks this tag for updates'
         required: false
         type: string
         default: ''
@@ -79,6 +86,8 @@ jobs:
     runs-on: macos-15
     env:
       THEOS: ${{ github.workspace }}/.theos-sdk
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,16 +98,57 @@ jobs:
           go-version: '1.26.0'
       - name: Install Theos and tools
         run: bash scripts/setup-theos.sh
+      - name: Release tag
+        id: tag
+        env:
+          TEST_TAG: ${{ inputs.test_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag=""
+          if [[ -n "$TEST_TAG" ]]; then
+            [[ "$TEST_TAG" =~ ^test-[A-Za-z0-9._-]+$ ]] || { echo "test_tag must look like test-<name>" >&2; exit 1; }
+            tag="$TEST_TAG"
+          elif [[ -n "$RELEASE_TAG" ]]; then
+            tag="$RELEASE_TAG"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            time=$(git log -1 --format=%ct)
+            tag="ios-$(date -u -r "$time" +%Y%m%d-%H%M)-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build older copy for the updater test
+        if: inputs.test_tag != ''
+        env:
+          GS_UPDATER_TAG: ${{ inputs.test_tag }}
+        run: |
+          # Same code marked one hour older: install it first, then Check for updates finds the test build.
+          export GS_COMMIT_TIME=$(( $(git log -1 --format=%ct) - 3600 ))
+          bash scripts/package.sh jailed
+          mkdir -p .older
+          cp packages/jailed/GunshotJailed.dylib .older/GunshotJailed-INSTALL-FIRST.dylib
       - name: Build Go archive and Debian package
+        env:
+          GS_UPDATER_TAG: ${{ inputs.test_tag }}
         run: bash scripts/package.sh jailed
       - name: Verify package layout
         run: python3 scripts/verify-package.py jailed
+      - name: Release metadata
+        if: steps.tag.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 scripts/release-meta.py "$TAG" packages/jailed/GunshotJailed.dylib packages/jailed/release-meta.json
+          if [[ -f .older/GunshotJailed-INSTALL-FIRST.dylib ]]; then
+            cp .older/GunshotJailed-INSTALL-FIRST.dylib packages/jailed/
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: gotohp-tweak-jailed
           path: |
             packages/jailed/*.deb
             packages/jailed/*.dylib
+            packages/jailed/*.json
             packages/jailed/ThirdPartyNotices.txt
           if-no-files-found: error
   release:
@@ -121,15 +171,83 @@ jobs:
           cp artifacts/gotohp-tweak-jailed/*.deb gotohp-tweak-jailed.deb
           cp artifacts/gotohp-tweak-jailed/GunshotJailed.dylib GunshotJailed.dylib
           cp artifacts/gotohp-tweak-jailed/ThirdPartyNotices.txt ThirdPartyNotices.txt
+          cp artifacts/gotohp-tweak-jailed/release-meta.json release-meta.json
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          assets=(gotohp-tweak-rootless.deb gotohp-tweak-rootful.deb gotohp-tweak-jailed.deb GunshotJailed.dylib ThirdPartyNotices.txt)
+          assets=(gotohp-tweak-rootless.deb gotohp-tweak-rootful.deb gotohp-tweak-jailed.deb GunshotJailed.dylib release-meta.json ThirdPartyNotices.txt)
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null; then
             gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --verify-tag --generate-notes
           fi
+  # Every code change merged to main becomes the latest release; Check for updates
+  # reads its release-meta.json.
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [core, package, jailed-test, jailed-build]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.jailed-build.outputs.tag }}
+        run: |
+          test -n "$TAG"
+          cp artifacts/gotohp-tweak-rootless/*.deb gotohp-tweak-rootless.deb
+          cp artifacts/gotohp-tweak-rootful/*.deb gotohp-tweak-rootful.deb
+          cp artifacts/gotohp-tweak-jailed/gotohp-tweak-jailed.deb gotohp-tweak-jailed.deb
+          cp artifacts/gotohp-tweak-jailed/GunshotJailed.dylib GunshotJailed.dylib
+          cp artifacts/gotohp-tweak-jailed/release-meta.json release-meta.json
+          cp artifacts/gotohp-tweak-jailed/ThirdPartyNotices.txt ThirdPartyNotices.txt
+          {
+            echo "Built from $GITHUB_SHA."
+            echo
+            echo "LiveContainer: put GunshotJailed.dylib in the Tweaks folder of Google Photos. From this build on, GoToHP Settings > Check for updates installs newer builds."
+            echo
+            echo "GunshotJailed.dylib SHA-256: $(sha256sum GunshotJailed.dylib | cut -d' ' -f1)"
+          } > notes.md
+          gh release create "$TAG" gotohp-tweak-rootless.deb gotohp-tweak-rootful.deb gotohp-tweak-jailed.deb GunshotJailed.dylib release-meta.json ThirdPartyNotices.txt \
+            --repo "$GH_REPO" --target "$GITHUB_SHA" --title "GoToHP $TAG" --notes-file notes.md --latest
+  # Manual test build: a pre-release that is never "latest". Its dylib checks only this
+  # tag for updates. GunshotJailed-INSTALL-FIRST.dylib is the same code marked one hour
+  # older, to try Check for updates end to end.
+  test-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.test_tag != ''
+    needs: [core, jailed-test, jailed-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gotohp-tweak-jailed
+          path: artifacts
+      - name: Publish test pre-release
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.jailed-build.outputs.tag }}
+        run: |
+          test -n "$TAG"
+          {
+            echo "TEST BUILD from $GITHUB_REF_NAME ($GITHUB_SHA). Not a regular release."
+            echo
+            echo "- GunshotJailed.dylib: the test build. SHA-256 $(sha256sum GunshotJailed.dylib | cut -d' ' -f1)"
+            echo "- GunshotJailed-INSTALL-FIRST.dylib: the same code marked one hour older. Put it in the Tweaks folder as GunshotJailed.dylib to test Check for updates; it updates itself to the test build. SHA-256 $(sha256sum GunshotJailed-INSTALL-FIRST.dylib | cut -d' ' -f1)"
+          } > notes.md
+          gh release create "$TAG" GunshotJailed.dylib GunshotJailed-INSTALL-FIRST.dylib release-meta.json gotohp-tweak-jailed.deb ThirdPartyNotices.txt \
+            --repo "$GH_REPO" --target "$GITHUB_SHA" --title "TEST: $TAG" --notes-file notes.md --prerelease --latest=false

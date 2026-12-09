@@ -19,17 +19,23 @@ static PHAssetResource *GSPreferredResource(NSArray<PHAssetResource *> *resource
         }
     return raw; // Preserve RAW when no rendered/JPEG companion exists.
 }
-static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *directory,
-                                                 NSError **error) {
-    NSArray *resources = [PHAssetResource assetResourcesForAsset:asset];
-    NSMutableArray *chosen = [NSMutableArray array];
-    PHAssetResource *primary = GSPreferredResource(
+static PHAssetResource *GSPrimaryOf(PHAsset *asset, NSArray<PHAssetResource *> *resources) {
+    return GSPreferredResource(
         resources, asset.mediaType == PHAssetMediaTypeVideo
                        ? @[ @(PHAssetResourceTypeFullSizeVideo), @(PHAssetResourceTypeVideo) ]
                        : @[
                              @(PHAssetResourceTypeFullSizePhoto), @(PHAssetResourceTypePhoto),
                              @(PHAssetResourceTypeAlternatePhoto)
                          ]);
+}
+PHAssetResource *GSPrimaryResource(PHAsset *asset) {
+    return asset ? GSPrimaryOf(asset, [PHAssetResource assetResourcesForAsset:asset]) : nil;
+}
+static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *directory,
+                                                 NSError **error) {
+    NSArray *resources = [PHAssetResource assetResourcesForAsset:asset];
+    NSMutableArray *chosen = [NSMutableArray array];
+    PHAssetResource *primary = GSPrimaryOf(asset, resources);
     if (primary)
         [chosen addObject:primary];
     if (primary && asset.mediaType == PHAssetMediaTypeImage &&
@@ -71,8 +77,18 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
     NSMutableArray *files = [NSMutableArray array];
     for (PHAssetResource *r in chosen) {
         NSURL *url = [directory URLByAppendingPathComponent:r.originalFilename.lastPathComponent];
-        if ([NSFileManager.defaultManager fileExistsAtPath:url.path])
+        if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+            // Two resources with one file name (issue #77): report it instead of failing silently.
+            if (error)
+                *error =
+                    [NSError errorWithDomain:@"Gunshot"
+                                        code:3
+                                    userInfo:@{
+                                        NSLocalizedDescriptionKey :
+                                            GSL(@"Original media resources are unavailable.")
+                                    }];
             return nil;
+        }
         PHAssetResourceRequestOptions *options = [PHAssetResourceRequestOptions new];
         options.networkAccessAllowed = YES;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -84,7 +100,15 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
                                                            exportError = e;
                                                            dispatch_semaphore_signal(done);
                                                        }];
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        // iCloud downloads can stall; do not block the export queue forever (issue #77).
+        if (dispatch_semaphore_wait(done,
+                                    dispatch_time(DISPATCH_TIME_NOW, 15 * 60 * NSEC_PER_SEC))) {
+            if (error)
+                *error = [NSError errorWithDomain:NSURLErrorDomain
+                                             code:NSURLErrorTimedOut
+                                         userInfo:nil];
+            return nil;
+        }
         if (exportError) {
             if (error)
                 *error = exportError;
@@ -118,6 +142,10 @@ NSArray<NSURL *> *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **erro
 }
 NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
+    return GSImportFilesForAsset(files, account, quality, date, nil, error);
+}
+NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
+                                NSDate *date, NSString *asset, NSError **error) {
     NSMutableArray *resources = [NSMutableArray array];
     for (NSURL *u in files) {
         NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:u.path
@@ -132,7 +160,8 @@ NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *qu
             @"account" : account ?: @"",
             @"quality" : quality ?: @"original",
             @"timestamp" : @((long long)(date ?: NSDate.date).timeIntervalSince1970),
-            @"resources" : resources
+            @"resources" : resources,
+            @"asset" : asset.length <= 255 ? (asset ?: @"") : @""
         },
         error);
     NSString *identifier = begin[@"id"];

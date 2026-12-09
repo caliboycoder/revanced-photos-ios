@@ -1,17 +1,24 @@
 package service
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 )
+
+// AssetPage is the number of jobs per "assets" page; it keeps replies under MaxMessage.
+const AssetPage = 200
+
+// remoteHashLookup is replaceable in tests; it must not hold the engine lock.
+var remoteHashLookup = remoteHashExists
 
 // Native code supplies identity from the kernel audit trailer, never JSON.
 func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed":
+	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "remote_hash":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -32,8 +39,15 @@ func (e *Engine) HandleJSON(b []byte, role string) []byte {
 	if json.Unmarshal(b, &r) != nil || !roleAllowed(role, r.Op) {
 		return response(nil, errors.New("unauthorized or invalid request"))
 	}
+	if r.Op == "remote_hash" {
+		// A network lookup; it must not hold the lock that uploads report progress under.
+		return response(e.remoteHash(r))
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.stopped {
+		return response(nil, errors.New("engine stopped"))
+	}
 	if e.fault {
 		return response(nil, errors.New("storage error; restart after checking free space"))
 	}
@@ -97,6 +111,8 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 			next = end
 		}
 		return map[string]any{"jobs": e.state.Jobs[start:end], "next": next, "online": e.online, "wifi": e.wifi, "charging": e.charging}, nil
+	case "assets":
+		return e.assetPage(r.Cursor)
 	case "accounts", "account_native", "native_bearer", "native_bearer_clear", "account_add", "account_remove", "account_select":
 		return e.accounts(r)
 	case "begin":
@@ -173,4 +189,53 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		return nil, e.save()
 	}
 	return nil, errRequest
+}
+
+// assetPage lists jobs compactly so the host can match upload history with its
+// photo library: a = PhotoKit identifier (may be empty for older jobs), n = first
+// file name, t = capture time, s = state, c = completion time, q = quality.
+func (e *Engine) assetPage(cursor int) (any, error) {
+	if cursor < 0 || cursor > len(e.state.Jobs) {
+		return nil, errRequest
+	}
+	end := min(cursor+AssetPage, len(e.state.Jobs))
+	items := make([]map[string]any, 0, end-cursor)
+	for _, j := range e.state.Jobs[cursor:end] {
+		name := ""
+		if len(j.Resources) > 0 {
+			name = j.Resources[0].Name
+		}
+		items = append(items, map[string]any{"id": j.ID, "a": j.Asset, "n": name, "t": j.Timestamp, "s": j.State, "c": j.Completed, "q": j.Quality})
+	}
+	next := -1
+	if end < len(e.state.Jobs) {
+		next = end
+	}
+	return map[string]any{"items": items, "next": next}, nil
+}
+
+// remoteHash checks one SHA-1 against the selected (or given) account's library.
+func (e *Engine) remoteHash(r Request) (any, error) {
+	sum, err := hex.DecodeString(r.Hash)
+	if err != nil || len(sum) != 20 {
+		return nil, errRequest
+	}
+	account := r.Account
+	if account == "" {
+		e.mu.Lock()
+		stopped := e.stopped
+		e.mu.Unlock()
+		if stopped {
+			return nil, errors.New("engine stopped")
+		}
+		account = selectedAccount()
+	}
+	if account == "" || !accountExists(account) {
+		return nil, errRequest
+	}
+	found, err := remoteHashLookup(account, sum)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"found": found}, nil
 }

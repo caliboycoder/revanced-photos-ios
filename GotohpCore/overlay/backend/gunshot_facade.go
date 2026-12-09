@@ -25,7 +25,11 @@ func (t contextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(t.ctx, cancel)
 	done := func() { stop(); cancel() }
-	response, err := t.base.RoundTrip(r.Clone(ctx))
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport // A client without a Transport uses the default (issue #77).
+	}
+	response, err := base.RoundTrip(r.Clone(ctx))
 	if err != nil || response == nil || response.Body == nil {
 		done()
 	} else {

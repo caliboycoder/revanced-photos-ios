@@ -18,8 +18,14 @@
 #import "../Native/GSBackupRequests.h"
 #import "../Native/GSPhotosIntegration.h"
 #import "../Native/GSUploadMonitor.h"
+#import "../Native/GSPromoFilter.h"
+#import "GSLibraryTools.h"
+#if GS_JAILED
+#import "../Native/GSUpdater.h"
+#endif
 #import "../Shared/IPCProtocol.h"
 #import <PhotosUI/PhotosUI.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #define GS_BACKUP_TITLE GSL(@"Route manual and automatic backups through GoToHP")
 #define GS_ACCOUNT_HELP GSL(@"Connect or refresh your account.")
@@ -43,7 +49,7 @@
     GSL(@"Paste an EmbeddedSetup oauth_token or complete gotohp credential. Sent only to gotohpd " \
         @"and Google, and hidden after saving.")
 #endif
-@interface GSPanel () <PHPickerViewControllerDelegate>
+@interface GSPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSArray *jobs;
 @property (nonatomic, strong) NSDictionary *accounts;
 @property (nonatomic, strong) NSMutableDictionary *options;
@@ -56,6 +62,9 @@
 @property (nonatomic, copy) void (^activityCompletion)(void);
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic, copy) NSString *statusLanguage;
+// Security-scoped folders picked in Files; released when their import finishes.
+@property (nonatomic, strong) NSArray<NSURL *> *scopedURLs;
+@property (nonatomic) BOOL checkingUpdate;
 @property (nonatomic, copy) NSString *tableLanguage;
 @property (nonatomic, strong) NSIndexPath *sheetSourcePath;
 @end
@@ -151,6 +160,14 @@
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+#if GS_JAILED
+    if (self.settingsMode) {
+        __weak GSPanel *weakPanel = self;
+        GSUpdaterCheckIfDue(^{
+            [weakPanel reloadTablePreservingPosition];
+        });
+    }
+#endif
     __weak GSPanel *weak = self;
     self.timer = [NSTimer scheduledTimerWithTimeInterval:2
                                                  repeats:YES
@@ -254,8 +271,14 @@
                 page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, &error);
                 if (!page)
                     break;
-                [jobs addObjectsFromArray:page[@"jobs"] ?: @[]];
-                cursor = [page[@"next"] integerValue];
+                NSArray *pageJobs = page[@"jobs"];
+                if ([pageJobs isKindOfClass:NSArray.class])
+                    [jobs addObjectsFromArray:pageJobs];
+                // A missing or non-advancing cursor ends the loop (issue #77).
+                id next = page[@"next"];
+                NSInteger following =
+                    [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
+                cursor = following > cursor ? following : -1;
             } while (cursor >= 0);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.refreshing = NO;
@@ -330,7 +353,7 @@
     if (!self.settingsMode)
         return @[ @{
             @"title" : GSL(@"Uploads"),
-            @"rows" : @[ @14, @17, @18 ],
+            @"rows" : @[ @14, @20, @17, @18 ],
             @"footer" : [GSL(@"For large batches, choose an album. The photo picker is limited to "
                              @"100 items per selection.\n") stringByAppendingString:GS_QUEUED_HELP]
         } ];
@@ -341,7 +364,11 @@
     [groups addObject:@{@"title" : GSL(@"Account"), @"rows" : accountRows}];
     [groups addObject:@{
         @"title" : GSL(@"Upload settings"),
+#if GS_JAILED
+        @"rows" : @[ @0, @1, @2, @3, @4, @5, @25 ],
+#else
         @"rows" : @[ @0, @1, @2, @3, @4, @5 ],
+#endif
         @"footer" :
             [GSL(@"Pixel 1 requests original quality without storage usage (Pixel XL). Quality is "
                  @"fixed when queued. Verify storage usage and original data in Google Photos.\n")
@@ -353,7 +380,13 @@
             @"rows" : @[ @10 ],
             @"footer" : GS_BACKUP_HELP
         }];
-    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9 ]}];
+    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9, @24 ]}];
+    [groups addObject:@{
+        @"title" : GSL(@"Library"),
+        @"rows" : @[ @21, @22, @23 ],
+        @"footer" : GSL(@"Free up space lists only items GoToHP uploaded in original quality or "
+                        @"that Check with Google found. Deleted items go to Recently Deleted.")
+    }];
     if (GSIsGooglePhotos())
         [groups addObject:@{
             @"title" : GSL(@"Diagnostics"),
@@ -362,12 +395,19 @@
         }];
     [groups addObject:@{
         @"title" : GSL(@"Appearance"),
-        @"rows" : GSIsGooglePhotos() ? @[ @15, @16, @19 ] : @[ @15 ],
+        @"rows" : GSIsGooglePhotos() ? @[ @15, @16, @26, @19 ] : @[ @15 ],
         @"footer" : GSIsGooglePhotos()
             ? GSL(@"Reopen the profile menu to apply changes. Unlimited storage affects only the "
                   @"display; account limits and upload quality stay unchanged.")
             : GSL(@"Reopen the profile menu to update its language.")
     }];
+#if GS_JAILED
+    [groups addObject:@{
+        @"title" : GSL(@"Updates"),
+        @"rows" : @[ @27 ],
+        @"footer" : [NSString stringWithFormat:GSL(@"This version: %@"), GSUpdaterCurrentVersion()]
+    }];
+#endif
     return groups;
 }
 - (NSInteger)queueSection {
@@ -424,6 +464,12 @@
         return GSUnlimitedStorageEnabled();
     if (control == 19)
         return GSPhotosGlassEnabled();
+    if (control == 26)
+        return GSPromoFilterEnabled();
+#if GS_JAILED
+    if (control == 25)
+        return GSBackgroundUploadsEnabled();
+#endif
     return [self.options[@[ @"wifiOnly", @"chargingOnly", @"paused" ][control - 3]] boolValue];
 }
 - (void)controlSwitchChanged:(UISwitch *)toggle {
@@ -439,6 +485,18 @@
         [self reloadTablePreservingPosition];
         return;
     }
+    if (control == 26) {
+        GSSetPromoFilter(desired);
+        [self reloadTablePreservingPosition];
+        return;
+    }
+#if GS_JAILED
+    if (control == 25) {
+        GSSetBackgroundUploads(desired);
+        [self reloadTablePreservingPosition];
+        return;
+    }
+#endif
     if (self.busy) {
         [toggle setOn:[self switchValueForControl:control] animated:YES];
         return;
@@ -524,7 +582,15 @@
             GSL(@"Show unlimited storage"),
             GSL(@"Choose album"),
             GSL(@"Stop preparing"),
-            @"Google Photos · Liquid Glass"
+            @"Google Photos · Liquid Glass",
+            GSL(@"Choose from Files"),
+            GSL(@"Not backed up"),
+            GSL(@"Free up space"),
+            GSL(@"Duplicate photos"),
+            GSL(@"Problems"),
+            GSL(@"Keep uploading in the background"),
+            GSL(@"Hide storage offers"),
+            GSL(@"Check for updates")
         ];
         NSArray *icons = @[
             @"photo",
@@ -546,7 +612,15 @@
             @"cloud",
             @"rectangle.stack",
             @"stop.circle",
-            @"rectangle.bottomhalf.inset.filled"
+            @"rectangle.bottomhalf.inset.filled",
+            @"folder",
+            @"icloud.slash",
+            @"trash",
+            @"square.on.square",
+            @"exclamationmark.triangle",
+            @"arrow.up.circle",
+            @"eye.slash",
+            @"arrow.down.circle"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -587,8 +661,58 @@
             cell.detailTextLabel.text = GSL(@"Check the connection for the signed-in account");
         if (control == 7)
             cell.textLabel.textColor = UIColor.systemRedColor;
+        if (control == 20)
+            cell.detailTextLabel.text = GSL(@"Photos and videos from Files, including whole "
+                                            @"folders.");
+        if (control == 21)
+            cell.detailTextLabel.text =
+                GSL(@"Items with no GoToHP upload. Check them with Google or upload them.");
+        if (control == 22)
+            cell.detailTextLabel.text = GSL(@"Delete items from this iPhone that are safely in "
+                                            @"Google Photos.");
+        if (control == 23)
+            cell.detailTextLabel.text = GSL(@"Similar photos taken within two minutes, found on "
+                                            @"this iPhone.");
+        if (control == 24) {
+            NSUInteger problems = GSProblemCount(self.jobs);
+            cell.detailTextLabel.text =
+                problems ? [NSString stringWithFormat:GSL(@"%lu uploads need attention"),
+                                                      (unsigned long)problems]
+                         : GSL(@"No failed uploads");
+            if (problems)
+                cell.imageView.tintColor = UIColor.systemOrangeColor;
+        }
+        if (control == 25)
+            cell.detailTextLabel.text =
+                GSL(@"Continue while Google Photos is in the background, for as long as iOS or "
+                    @"LiveContainer's multitasking window keeps it running.");
+        if (control == 26)
+            cell.detailTextLabel.text =
+                GSPromoFilterEnabled() != GSPromoFilterInstalledState()
+                    ? GSL(@"Restart Google Photos to apply.")
+                    : GSL(@"Hide Google One low-storage and upgrade banners. Storage limits are "
+                          @"unchanged.");
+#if GS_JAILED
+        if (control == 27) {
+            cell.accessoryType = UITableViewCellAccessoryNone;
+            NSDictionary *last = GSUpdaterLastResult();
+            if (self.checkingUpdate) {
+                UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+                    initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                [spinner startAnimating];
+                cell.accessoryView = spinner;
+                cell.detailTextLabel.text = GSL(@"Checking GitHub…");
+            } else if (GSUpdaterInstalledPendingRestart())
+                cell.detailTextLabel.text =
+                    GSL(@"Update installed. Close Google Photos and open it again.");
+            else if ([last[@"available"] boolValue])
+                cell.detailTextLabel.text = GSL(@"Update available");
+            else
+                cell.detailTextLabel.text = GSUpdaterCurrentVersion();
+        }
+#endif
         if ((control >= 3 && control <= 5) || control == 10 || control == 11 || control == 16 ||
-            control == 19) {
+            control == 19 || control == 25 || control == 26) {
             UISwitch *toggle = (UISwitch *)cell.accessoryView;
             if (!toggle) {
                 toggle = [UISwitch new];
@@ -602,7 +726,8 @@
             toggle.tag = control;
             toggle.accessibilityLabel = titles[control];
             toggle.onTintColor = tableView.tintColor;
-            toggle.enabled = control == 19 ? GSPhotosGlassAvailable()
+            toggle.enabled = control == 19                      ? GSPhotosGlassAvailable()
+                             : (control == 25 || control == 26) ? YES
                              : control == 16
                                  ? GSUnlimitedStorageAvailable()
                                  : !self.busy && (control == 10   ? GSNativeRoutingAvailable()
@@ -975,8 +1100,23 @@
         [self exportUploadDiagnostics];
         return;
     }
-    if (control == 16 || control == 19)
+    if (control == 16 || control == 19 || control == 25 || control == 26)
         return;
+    UIViewController *tool = control == 21   ? [GSNotBackedUpController new]
+                             : control == 22 ? [GSFreeUpSpaceController new]
+                             : control == 23 ? [GSDuplicatesController new]
+                             : control == 24 ? [GSProblemsController new]
+                                             : nil;
+    if (tool) {
+        [self.navigationController pushViewController:tool animated:YES];
+        return;
+    }
+#if GS_JAILED
+    if (control == 27) {
+        [self checkForUpdates];
+        return;
+    }
+#endif
     if (control == 18) {
         GSStopBatchImport(NO);
         return;
@@ -994,6 +1134,10 @@
         }
         if (control == 17) {
             [self chooseAlbum];
+            return;
+        }
+        if (control == 20) {
+            [self chooseFiles];
             return;
         }
         if (control == 13) {
@@ -1023,7 +1167,7 @@
         NSDictionary *j = self.jobs[path.row];
         NSString *state = j[@"state"];
         UIAlertController *a =
-            [UIAlertController alertControllerWithTitle:j[@"resources"][0][@"name"]
+            [UIAlertController alertControllerWithTitle:[j[@"resources"] firstObject][@"name"]
                                                 message:j[@"error"]
                                          preferredStyle:UIAlertControllerStyleActionSheet];
         if ([state isEqual:@"failed"])
@@ -1162,6 +1306,218 @@
                    : GS_QUEUED_HELP;
     return [NSString stringWithFormat:@"%@\n%@", counts, help];
 }
+#pragma mark - Files (folders included)
+- (void)chooseFiles {
+    if (![self.accounts[@"selected"] length]) {
+        [self message:GS_ACCOUNT_HELP];
+        return;
+    }
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[ UTTypeImage, UTTypeMovie, UTTypeFolder ]
+                            asCopy:NO];
+    picker.allowsMultipleSelection = YES;
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+// Google Photos accepts photos and videos; other files in a folder are skipped.
+static BOOL GSIsMediaFile(NSURL *url) {
+    UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
+    return type && ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie] ||
+                    [type conformsToType:UTTypeAudiovisualContent]);
+}
+static const NSUInteger GSMaxFolderFiles = 20000;
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSMutableArray<NSURL *> *scoped = [NSMutableArray array];
+    for (NSURL *url in urls)
+        if ([url startAccessingSecurityScopedResource])
+            [scoped addObject:url];
+    self.busy = YES;
+    [self message:GSL(@"Reading the selected files…")];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSURL *> *files = [NSMutableArray array];
+        NSUInteger skipped = 0;
+        for (NSURL *url in urls) {
+            NSNumber *directory = nil;
+            [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+            if (!directory.boolValue) {
+                if (GSIsMediaFile(url))
+                    [files addObject:url];
+                else
+                    skipped++;
+                continue;
+            }
+            NSDirectoryEnumerator *items = [NSFileManager.defaultManager
+                           enumeratorAtURL:url
+                includingPropertiesForKeys:@[ NSURLIsRegularFileKey ]
+                                   options:NSDirectoryEnumerationSkipsHiddenFiles |
+                                           NSDirectoryEnumerationSkipsPackageDescendants
+                              errorHandler:nil];
+            for (NSURL *item in items) {
+                @autoreleasepool {
+                    NSNumber *regular = nil;
+                    [item getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+                    if (!regular.boolValue)
+                        continue;
+                    if (GSIsMediaFile(item) && files.count < GSMaxFolderFiles)
+                        [files addObject:item];
+                    else
+                        skipped++;
+                }
+            }
+        }
+        [files sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+            return [a.path localizedStandardCompare:b.path];
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            if (!files.count) {
+                for (NSURL *url in scoped)
+                    [url stopAccessingSecurityScopedResource];
+                [self message:GSL(@"No photos or videos were found in the selection.")];
+                return;
+            }
+            if (skipped)
+                NSLog(@"[GoToHP] Files: %lu items skipped (not photos or videos)",
+                      (unsigned long)skipped);
+            self.scopedURLs = scoped;
+            NSArray *selection = [files copy];
+            [self startImportCount:selection.count
+                            source:@"files"
+                            assets:NO
+                          provider:^id(NSUInteger index) {
+                              return selection[index];
+                          }];
+        });
+    });
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+}
+#if GS_JAILED
+#pragma mark - Check for updates
+- (void)checkForUpdates {
+    if (self.checkingUpdate)
+        return;
+    if (GSUpdaterInstalledPendingRestart()) {
+        [self message:GSL(@"Update installed. Close Google Photos and open it again.")];
+        return;
+    }
+    self.checkingUpdate = YES;
+    [self reloadTablePreservingPosition];
+    GSUpdaterCheck(^(NSDictionary *release, NSError *error) {
+        self.checkingUpdate = NO;
+        [self reloadTablePreservingPosition];
+        if (error) {
+            [self message:[NSString stringWithFormat:GSL(@"Could not check for updates: %@"),
+                                                     error.localizedDescription]];
+            return;
+        }
+        if (![release[@"available"] boolValue]) {
+            [self message:[NSString stringWithFormat:GSL(@"You have the latest version (%@)."),
+                                                     GSUpdaterCurrentVersion()]];
+            return;
+        }
+        [self offerUpdate:release];
+    });
+}
+- (void)offerUpdate:(NSDictionary *)release {
+    NSString *commit = release[@"commit"];
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:[release[@"commitTime"] doubleValue]];
+    NSString *when = [NSDateFormatter localizedStringFromDate:date
+                                                    dateStyle:NSDateFormatterMediumStyle
+                                                    timeStyle:NSDateFormatterShortStyle];
+    NSString *size = [NSByteCountFormatter stringFromByteCount:[release[@"sizeBytes"] longLongValue]
+                                                    countStyle:NSByteCountFormatterCountStyleFile];
+    BOOL replaceable = GSUpdaterReplaceablePath() != nil;
+    NSString *body =
+        [NSString stringWithFormat:GSL(@"New version: %@ · %@ (%@)\nThis version: %@"),
+                                   commit.length > 7 ? [commit substringToIndex:7] : commit, when,
+                                   size, GSUpdaterCurrentVersion()];
+    if (!replaceable)
+        body = [body
+            stringByAppendingFormat:@"\n\n%@", GSL(@"This copy cannot update itself. Download the "
+                                                   @"new version from the release page.")];
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:GSL(@"Update available")
+                                            message:body
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    if (replaceable)
+        [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Update")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+                                                    [self installUpdate:release];
+                                                }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Release page")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [UIApplication.sharedApplication
+                                                              openURL:GSUpdaterReleasePage()
+                                                              options:@{}
+                                                    completionHandler:nil];
+                                            }]];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Later")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)installUpdate:(NSDictionary *)release {
+    UIAlertController *progress =
+        [UIAlertController alertControllerWithTitle:GSL(@"Downloading update…")
+                                            message:@"0%"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:progress animated:YES completion:nil];
+    self.checkingUpdate = YES;
+    GSUpdaterInstall(
+        release,
+        ^(double fraction) {
+            progress.message = [NSString stringWithFormat:@"%.0f%%", fraction * 100];
+        },
+        ^(NSError *error) {
+            self.checkingUpdate = NO;
+            [progress
+                dismissViewControllerAnimated:YES
+                                   completion:^{
+                                       [self reloadTablePreservingPosition];
+                                       if (error) {
+                                           [self message:[NSString stringWithFormat:
+                                                                       GSL(@"Update failed: %@"),
+                                                                       error.localizedDescription]];
+                                           return;
+                                       }
+                                       [self showRestartPrompt];
+                                   }];
+        });
+}
+- (void)showRestartPrompt {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:GSL(@"Update installed")
+                         message:GSL(@"Close Google Photos completely and open it again from "
+                                     @"LiveContainer to use the new version. Pending uploads "
+                                     @"resume after the restart.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Later")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction
+                         actionWithTitle:GSL(@"Close Google Photos")
+                                   style:UIAlertActionStyleDestructive
+                                 handler:^(UIAlertAction *action) {
+                                     // There is no API to relaunch an app; close it
+                                     // so the next launch loads the new tweak.
+                                     UIApplication *app = UIApplication.sharedApplication;
+                                     SEL suspend = NSSelectorFromString(@"suspend");
+                                     if ([app respondsToSelector:suspend])
+                                         ((void (*)(id, SEL))[app methodForSelector:suspend])(
+                                             app, suspend);
+                                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                                  (int64_t)(0.6 * NSEC_PER_SEC)),
+                                                    dispatch_get_main_queue(), ^{
+                                                        exit(0);
+                                                    });
+                                 }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+#endif
 - (void)importAssets:(NSArray<PHAsset *> *)assets {
     NSArray *selection = [assets copy];
     [self startImportCount:selection.count
@@ -1184,6 +1540,13 @@
                   source:(NSString *)source
                   assets:(BOOL)assets
                 provider:(GSBatchItemProvider)provider {
+    if (!count || self.busy || [GSBatchImportSnapshot()[@"active"] boolValue] ||
+        ![self.accounts[@"selected"] length] ||
+        (GSIsGooglePhotos() && ![GSNativeAccountSummary()[@"identifier"] length])) {
+        for (NSURL *url in self.scopedURLs)
+            [url stopAccessingSecurityScopedResource];
+        self.scopedURLs = nil;
+    }
     if (!count)
         return;
     if (self.busy || [GSBatchImportSnapshot()[@"active"] boolValue]) {
@@ -1199,6 +1562,12 @@
     self.stateGeneration++;
     self.busy = YES;
     __weak GSPanel *weak = self;
+    NSArray<NSURL *> *scoped = self.scopedURLs;
+    self.scopedURLs = nil;
+    void (^release)(void) = ^{
+        for (NSURL *url in scoped)
+            [url stopAccessingSecurityScopedResource];
+    };
     __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
     task = [UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:^{
         GSStopBatchImport(YES);
@@ -1217,10 +1586,12 @@
                 [UIApplication.sharedApplication endBackgroundTask:task];
                 task = UIBackgroundTaskInvalid;
             }
+            release();
             weak.busy = NO;
             [weak message:[weak batchStatus:state]];
         });
     if (!started) {
+        release();
         self.busy = NO;
         if (task != UIBackgroundTaskInvalid)
             [UIApplication.sharedApplication endBackgroundTask:task];

@@ -2,6 +2,8 @@
 #import <objc/runtime.h>
 #import "../UI/GSPanel.h"
 #import "../UI/GSAccountMenu.h"
+#import "../UI/GSLibraryTools.h"
+#import "../Native/GSPromoFilter.h"
 #import "../Native/GSNativeRouting.h"
 #import "../Native/GSPhotosIntegration.h"
 #import "../Native/GSAccountConnection.h"
@@ -10,12 +12,20 @@
 #import "SideloadIdentity.h"
 
 // Independent Objective-C hooks; the deb also ships Substrate for injector compatibility.
-static id (*GSOriginalActivityInit)(id, SEL, NSArray *, NSArray *);
-static id GSActivityInit(id object, SEL selector, NSArray *items, NSArray *activities) {
+// An initializer consumes the receiver and returns +1 (issue #77).
+static id
+    __attribute__((ns_returns_retained)) (*GSOriginalActivityInit)(__attribute__((ns_consumed)) id,
+                                                                   SEL, NSArray *, NSArray *);
+static id __attribute__((ns_returns_retained))
+GSActivityInit(__attribute__((ns_consumed)) id object, SEL selector, NSArray *items,
+               NSArray *activities) {
     NSMutableArray *all = activities ? [activities mutableCopy] : [NSMutableArray array];
     GSUploadActivity *upload = [GSUploadActivity new];
     if ([upload canPerformWithActivityItems:items])
         [all addObject:upload];
+    GSDetailsActivity *details = [GSDetailsActivity new];
+    if ([details canPerformWithActivityItems:items])
+        [all addObject:details];
     return GSOriginalActivityInit(object, selector, items, all);
 }
 __attribute__((constructor)) static void GSLoadJailed(void) {
@@ -28,6 +38,7 @@ __attribute__((constructor)) static void GSLoadJailed(void) {
                 [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"];
             if (![executable isEqualToString:@"GooglePhotos"])
                 return;
+            GSInstallPromoFilter(); // Before the first promo is chosen; off by default.
             // Recheck after host frameworks / the LiveContainer guest have initialized.
             GSInstallSideloadIdentity();
             GSInstallSideloadKeychain();

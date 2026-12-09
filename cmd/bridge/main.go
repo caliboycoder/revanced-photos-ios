@@ -17,10 +17,13 @@ import (
 	"log"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
-var engine *service.Engine
+// engine is published only after it is fully set up, so requests from other
+// threads never see a half-initialized engine (issue #77).
+var engine atomic.Pointer[service.Engine]
 var initMu sync.Mutex
 var hostBearerProvider bool
 
@@ -52,7 +55,7 @@ func GunshotPing() C.int { return 1 }
 func GunshotInitialize(path *C.char) C.int {
 	initMu.Lock()
 	defer initMu.Unlock()
-	if engine != nil {
+	if engine.Load() != nil {
 		return 0
 	}
 	log.SetOutput(io.Discard)
@@ -61,10 +64,10 @@ func GunshotInitialize(path *C.char) C.int {
 	if err != nil {
 		return -1
 	}
-	engine = e
 	if !hostBearerProvider {
 		e.EnableNativeRelay()
 	}
+	engine.Store(e)
 	go e.Run(context.Background())
 	return 0
 }
@@ -76,10 +79,11 @@ func GunshotRequest(request *C.char, role *C.char) (out *C.char) {
 			out = C.CString(`{"ok":false,"error":"internal_error"}`)
 		}
 	}()
-	if engine == nil {
+	e := engine.Load()
+	if e == nil {
 		return C.CString(`{"ok":false,"error":"not_initialized"}`)
 	}
-	return C.CString(string(engine.HandleJSON([]byte(C.GoString(request)), C.GoString(role))))
+	return C.CString(string(e.HandleJSON([]byte(C.GoString(request)), C.GoString(role))))
 }
 
 //export GunshotFree

@@ -91,6 +91,10 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
     lastAccount = account;
     return @"job";
 }
+NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *quality, NSDate *date,
+                                NSString *asset, NSError **error) {
+    return GSImportFiles(files, account, quality, date, error);
+}
 static void Drain(NSUInteger queued, NSUInteger failed) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
     while (deadline.timeIntervalSinceNow > 0) {
