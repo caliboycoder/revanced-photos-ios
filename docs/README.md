@@ -1,6 +1,6 @@
 # Gunshot ドキュメントポータル
 
-Gunshot (GoToHP for iOS) の各種マニュアル、機能解説、開発ガイドの総合ポータルです。
+Gunshot (Pixel for iOS) の各種マニュアル、機能解説、開発ガイドの総合ポータルです。
 基本的な概要やクイックスタートは [日本語 README](../README.ja.md) または [English README](../README.md) をご覧ください。
 
 ---
@@ -10,7 +10,7 @@ Gunshot (GoToHP for iOS) の各種マニュアル、機能解説、開発ガイ�
 | ドキュメント | 対象・目的 | 主な内容 |
 | :--- | :--- | :--- |
 | **[サイドロード / LiveContainer 導入ガイド](jailed.md)** | 非脱獄ユーザー | Sideloadly、TrollStore、LiveContainer を使ったインストール手順、更新時の注意点、ログイン回避策 |
-| **[Google フォト標準バックアップ転送ガイド](native-routing.md)** | 全ユーザー | Google フォト標準のバックアップ操作を GoToHP へ自動転送する設定と仕組み |
+| **[Google フォト標準バックアップ転送ガイド](native-routing.md)** | 全ユーザー | Google フォト標準のバックアップ操作を Pixel へ自動転送する設定と仕組み |
 | **[アルバム一括インポート・トラブル対処](bulk-import.md)** | 全ユーザー | 大量の写真・動画をまとめてキューに追加する「アルバムを選択」機能の使い方、メディア抽出仕様、上限管理、エラー対処 |
 
 ---

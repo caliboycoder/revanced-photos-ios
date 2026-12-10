@@ -1,8 +1,8 @@
-# GoToHP for iOS (Gunshot)
+# Pixel for iOS (Gunshot)
 
 [English](README.md) · [日本語](README.ja.md)
 
-**Gunshot (GoToHP for iOS)** は、iOS 版 Google フォトアプリから Google Pixel に偽装して写真や動画をアップロードできる拡張機能（Tweak / 注入用ライブラリ）です。[xob0t/gotohp](https://github.com/xob0t/gotohp) の Go コアを iOS 向けに最適化して統合しています。
+**Gunshot (Pixel for iOS)** は、iOS 版 Google フォトアプリから Google Pixel に偽装して写真や動画をアップロードできる拡張機能（Tweak / 注入用ライブラリ）です。[xob0t/gotohp](https://github.com/xob0t/gotohp) の Go コアを iOS 向けに最適化して統合しています。
 
 脱獄環境（Rootless / Rootful）および非脱獄環境（Sideloading / TrollStore / LiveContainer）の両方に対応しています。
 
@@ -15,7 +15,7 @@
   - **保存容量の節約**: Pixel 2 として偽装し、節約画質でアップロード。
   - **アカウント容量を使用**: Pixel 8 として通常の容量を消費して原本画質でアップロード。
 - **Google フォト純正バックアップの自動転送 (Native Backup Routing)**:
-  - Google フォト標準のバックアップボタンや自動バックアップ操作を検知し、GoToHP のアップロードキューへ自動転送。
+  - Google フォト標準のバックアップボタンや自動バックアップ操作を検知し、Pixel のアップロードキューへ自動転送。
   - 普段どおり Google フォトを使うだけで Pixel 偽装アップロードが行われます。
 - **アカウント連携の自動化**:
   - Google フォトにログインすると、連携アカウントを自動検出して OAuth トークンを取得。
@@ -29,7 +29,7 @@
   - RAW+JPEG は編集済みの JPEG/HEIC と元の RAW を両方アップロード（RAW 単独時は RAW を保持）。
   - **Live Photo** は対応する静止画と動画をペアリングし、Google フォト上で再生可能な状態で保存。
 - **純正 UI への統合**:
-  - プロフィールアイコン内に「GoToHP の設定」を追加。
+  - プロフィールアイコン内に「Pixel の設定」を追加。
   - プロフィール画面に Pixel 純正のような「無制限ストレージ」バナーを表示するオプションも搭載。
 - **多言語対応**:
   - 日本語・英語に完全対応（簡体中文・ベトナム語カタログも内蔵）。
@@ -40,7 +40,7 @@
 
 <p>
   <img src="docs/images/unlimited-storage.png" width="240" alt="Google フォト プロフィールメニューの無制限ストレージ表示">
-  <img src="docs/images/profile-menu.png" width="240" alt="プロフィールメニュー内の GoToHP 設定項目">
+  <img src="docs/images/profile-menu.png" width="240" alt="プロフィールメニュー内の Pixel 設定項目">
 </p>
 <p>
   <img src="docs/images/upload-settings.png" width="240" alt="アップロード設定（ログイン中アカウントと画質選択）">
@@ -93,14 +93,14 @@
 ## 📖 使い方
 
 1. **Google フォトを起動してログイン**
-   - ログインが完了すると、自動的に GoToHP がアカウントを認識して接続します。
+   - ログインが完了すると、自動的に Pixel がアカウントを認識して接続します。
 2. **画質や設定を確認**
-   - 画面右上の **プロフィールアイコン → GoToHP の設定** を開きます。
+   - 画面右上の **プロフィールアイコン → Pixel の設定** を開きます。
    - アップロード画質（オリジナル / 保存容量の節約 / アカウント容量を使用）を選択します。
 3. **写真・動画をアップロード**
    - **通常のバックアップと連携する場合**:
-     - 設定内の **「手動・自動バックアップを GoToHP へ送る」** を ON にします（Google フォト本体のバックアップも有効にしてください）。
-     - これで、Google フォトでバックアップを行うだけで自動的に GoToHP の Pixel 偽装キューに送られます。詳細は [バックアップ連携ガイド](docs/native-routing.md) をご覧ください。
+     - 設定内の **「手動・自動バックアップを Pixel へ送る」** を ON にします（Google フォト本体のバックアップも有効にしてください）。
+     - これで、Google フォトでバックアップを行うだけで自動的に Pixel の Pixel 偽装キューに送られます。詳細は [バックアップ連携ガイド](docs/native-routing.md) をご覧ください。
    - **手動で選択してアップロードする場合**:
      - 設定内の **アップロード → 写真・動画を選択**（最大100件まで）。
      - 大量の写真を取り込む場合は **「アルバムを選択」** を使用すると、アルバム内の写真・動画を一括で取り込めます（詳細は [一括取込ガイド](docs/bulk-import.md)）。

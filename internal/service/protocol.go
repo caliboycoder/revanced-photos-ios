@@ -18,7 +18,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "remote_hash":
+	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "remote_hash":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -115,6 +115,8 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		return map[string]any{"jobs": e.state.Jobs[start:end], "next": next, "online": e.online, "wifi": e.wifi, "charging": e.charging}, nil
 	case "assets":
 		return e.assetPage(r.Cursor)
+	case "uploaded":
+		return e.uploadedPage(r.Cursor)
 	case "accounts", "account_native", "native_bearer", "native_bearer_clear", "account_add", "account_remove", "account_select":
 		return e.accounts(r)
 	case "begin":

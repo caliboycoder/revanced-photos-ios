@@ -167,7 +167,7 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         GSTrace(trace, stage, kr);
         GSRecordIPC(trace, stage, kr, reachable);
         if (error)
-            *error = GSIPCError(GSL(@"GoToHP request failed. Check the daemon, account and queue."),
+            *error = GSIPCError(GSL(@"Pixel request failed. Check the daemon, account and queue."),
                                 stage, kr);
         return nil;
     }
@@ -177,6 +177,6 @@ fail:
         mach_port_deallocate(mach_task_self(), server);
     GSRecordIPC(trace, stage, kr, NO);
     if (error)
-        *error = GSIPCError(GSL(@"GoToHP daemon connection failed."), stage, kr);
+        *error = GSIPCError(GSL(@"Pixel daemon connection failed."), stage, kr);
     return nil;
 }

@@ -27,11 +27,11 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
-#define GS_BACKUP_TITLE GSL(@"Route manual and automatic backups through GoToHP")
+#define GS_BACKUP_TITLE GSL(@"Route manual and automatic backups through Pixel")
 #define GS_ACCOUNT_HELP GSL(@"Connect or refresh your account.")
 #if GS_JAILED
 #define GS_BACKUP_HELP                                                                             \
-    GSL(@"Enable Google Photos backup for automatic uploads. GoToHP controls the quality. Keep "   \
+    GSL(@"Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep "    \
         @"the app in the foreground.")
 #define GS_QUEUED_HELP GSL(@"Keep the app open while uploading. Pending uploads resume next time.")
 #define GS_AUTH_HELP                                                                               \
@@ -39,7 +39,7 @@
         @"this app, sent to Google, and hidden after saving.")
 #else
 #define GS_BACKUP_HELP                                                                             \
-    GSL(@"Enable Google Photos backup for automatic uploads. GoToHP controls the quality. Keep "   \
+    GSL(@"Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep "    \
         @"the app open until the originals are queued; the daemon then uploads while "             \
         @"authorization is available.")
 #define GS_QUEUED_HELP                                                                             \
@@ -83,7 +83,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     GSInstallNativeRouting();
     GSInstallUploadDiagnostics();
     GSInstallUnlimitedStorage();
-    self.title = @"GoToHP";
+    self.title = self.settingsMode ? GSL(@"Pixel settings") : @"Pixel";
     self.jobs = @[];
     self.statusText = GSL(@"Checking the connection…");
     self.statusLanguage = GSLanguage();
@@ -357,6 +357,9 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         });
     });
 }
+// Settings order: Connection status, Account, Appearance, Google Photos integration,
+// Library, Upload settings, Queue management, Upload history, Updates, Diagnostics,
+// Developer. controlSections are the groups before the upload history.
 - (NSArray<NSDictionary *> *)controlSections {
     if (!self.settingsMode)
         return @[ @{
@@ -371,6 +374,26 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         accountRows = @[ @13 ];
     [groups addObject:@{@"title" : GSL(@"Account"), @"rows" : accountRows}];
     [groups addObject:@{
+        @"title" : GSL(@"Appearance"),
+        @"rows" : GSIsGooglePhotos() ? @[ @15, @16, @26, @19 ] : @[ @15 ],
+        @"footer" : GSIsGooglePhotos()
+            ? GSL(@"Reopen the profile menu to apply changes. Unlimited storage affects only the "
+                  @"display; account limits and upload quality stay unchanged.")
+            : GSL(@"Reopen the profile menu to update its language.")
+    }];
+    if (GSIsGooglePhotos())
+        [groups addObject:@{
+            @"title" : GSL(@"Google Photos integration"),
+            @"rows" : @[ @10 ],
+            @"footer" : GS_BACKUP_HELP
+        }];
+    [groups addObject:@{
+        @"title" : GSL(@"Library"),
+        @"rows" : @[ @21, @22, @23 ],
+        @"footer" : GSL(@"Free up space lists only items Pixel uploaded in original quality or "
+                        @"that Check with Google found. Deleted items go to Recently Deleted.")
+    }];
+    [groups addObject:@{
         @"title" : GSL(@"Upload settings"),
 #if GS_JAILED
         @"rows" : @[ @0, @1, @2, @3, @4, @5, @25 ],
@@ -382,33 +405,14 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                  @"fixed when queued. Verify storage usage and original data in Google Photos.\n")
                 stringByAppendingString:GS_QUEUED_HELP]
     }];
-    if (GSIsGooglePhotos())
-        [groups addObject:@{
-            @"title" : GSL(@"Google Photos integration"),
-            @"rows" : @[ @10 ],
-            @"footer" : GS_BACKUP_HELP
-        }];
     [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9, @24 ]}];
-    [groups addObject:@{
-        @"title" : GSL(@"Library"),
-        @"rows" : @[ @21, @22, @23 ],
-        @"footer" : GSL(@"Free up space lists only items GoToHP uploaded in original quality or "
-                        @"that Check with Google found. Deleted items go to Recently Deleted.")
-    }];
-    if (GSIsGooglePhotos())
-        [groups addObject:@{
-            @"title" : GSL(@"Diagnostics"),
-            @"rows" : @[ @11, @12 ],
-            @"footer" : GSL(@"Troubleshoot compatibility. Tokens and media are never recorded.")
-        }];
-    [groups addObject:@{
-        @"title" : GSL(@"Appearance"),
-        @"rows" : GSIsGooglePhotos() ? @[ @15, @16, @26, @19 ] : @[ @15 ],
-        @"footer" : GSIsGooglePhotos()
-            ? GSL(@"Reopen the profile menu to apply changes. Unlimited storage affects only the "
-                  @"display; account limits and upload quality stay unchanged.")
-            : GSL(@"Reopen the profile menu to update its language.")
-    }];
+    return groups;
+}
+// Groups after the upload history (settings only).
+- (NSArray<NSDictionary *> *)trailingSections {
+    if (!self.settingsMode)
+        return @[];
+    NSMutableArray *groups = [NSMutableArray array];
 #if GS_JAILED
     [groups addObject:@{
         @"title" : GSL(@"Updates"),
@@ -416,17 +420,32 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         @"footer" : [NSString stringWithFormat:GSL(@"This version: %@"), GSUpdaterCurrentVersion()]
     }];
 #endif
+    if (GSIsGooglePhotos())
+        [groups addObject:@{
+            @"title" : GSL(@"Diagnostics"),
+            @"rows" : @[ @11, @12 ],
+            @"footer" : GSL(@"Troubleshoot compatibility. Tokens and media are never recorded.")
+        }];
     return groups;
 }
 - (NSInteger)queueSection {
     return self.controlSections.count + 1;
 }
+- (NSInteger)developerSection {
+    return self.settingsMode ? self.queueSection + 1 + self.trailingSections.count : -1;
+}
+- (NSDictionary *)groupForSection:(NSInteger)section {
+    NSArray *leading = self.controlSections, *trailing = self.trailingSections;
+    if (section >= 1 && section <= (NSInteger)leading.count)
+        return leading[section - 1];
+    NSInteger index = section - self.queueSection - 1;
+    if (index >= 0 && index < (NSInteger)trailing.count)
+        return trailing[index];
+    return nil;
+}
 - (NSInteger)controlAtPath:(NSIndexPath *)path {
-    NSArray *sections = self.controlSections;
-    if (path.section < 1 || path.section > sections.count)
-        return -1;
-    NSArray *rows = sections[path.section - 1][@"rows"];
-    return path.row < rows.count ? [rows[path.row] integerValue] : -1;
+    NSArray *rows = [self groupForSection:path.section][@"rows"];
+    return path.row < (NSInteger)rows.count ? [rows[path.row] integerValue] : -1;
 }
 - (NSString *)qualityTitle:(NSString *)quality {
     return @{
@@ -437,31 +456,29 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                ?: GSL(@"Not configured");
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.queueSection + 1 + (self.settingsMode ? 1 : 0);
+    return self.queueSection + 1 + self.trailingSections.count + (self.settingsMode ? 1 : 0);
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (self.settingsMode && section == self.queueSection + 1)
+    if (section == self.developerSection)
         return 1; // GitHub only.
     if (section == 0)
         return 1;
     if (section == self.queueSection)
         return MAX(self.jobs.count, 1);
-    return [self.controlSections[section - 1][@"rows"] count];
+    return [[self groupForSection:section][@"rows"] count];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (self.settingsMode && section == self.queueSection + 1)
+    if (section == self.developerSection)
         return GSL(@"Developer");
     if (section == 0)
         return GSL(@"Connection status");
     if (section == self.queueSection)
         return [NSString
             stringWithFormat:GSL(@"Upload history (%lu)"), (unsigned long)self.jobs.count];
-    return self.controlSections[section - 1][@"title"];
+    return [self groupForSection:section][@"title"];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0 || section >= self.queueSection)
-        return nil;
-    return self.controlSections[section - 1][@"footer"];
+    return [self groupForSection:section][@"footer"];
 }
 - (BOOL)switchValueForControl:(NSInteger)control {
     if (control == 10)
@@ -530,7 +547,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     [self request:@{@"op" : @"configure", @"options" : options}];
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    if (self.settingsMode && path.section == self.queueSection + 1)
+    if (path.section == self.developerSection)
         return [self developerCellForRow:path.row];
     NSInteger control = [self controlAtPath:path];
     NSString *identifier = path.section == 0 ? @"status"
@@ -578,7 +595,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             GSL(@"Charging only"),
             GSL(@"Pause uploads"),
             GSL(@"Destination account"),
-            GSL(@"Remove account from GoToHP"),
+            GSL(@"Remove account from Pixel"),
             GSL(@"Retry failed uploads"),
             GSL(@"Clear completed history"),
             GS_BACKUP_TITLE,
@@ -674,7 +691,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                                             @"folders.");
         if (control == 21)
             cell.detailTextLabel.text =
-                GSL(@"Items with no GoToHP upload. Check them with Google or upload them.");
+                GSL(@"Items with no Pixel upload. Check them with Google or upload them.");
         if (control == 22)
             cell.detailTextLabel.text = GSL(@"Delete items from this iPhone that are safely in "
                                             @"Google Photos.");
@@ -1077,7 +1094,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                          message:[NSString
                                      stringWithFormat:
                                          GSL(@"Destination: %@\n%@\nCheck failures and retries in "
-                                             @"the GoToHP queue. No native upload fallback."),
+                                             @"the Pixel queue. No native upload fallback."),
                                          account, GS_BACKUP_HELP]
                   preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
@@ -1116,7 +1133,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
-    if (self.settingsMode && path.section == self.queueSection + 1) {
+    if (path.section == self.developerSection) {
         [self openDeveloperProfileAtRow:path.row];
         return;
     }
@@ -1404,7 +1421,7 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                 return;
             }
             if (skipped)
-                NSLog(@"[GoToHP] Files: %lu items skipped (not photos or videos)",
+                NSLog(@"[Pixel] Files: %lu items skipped (not photos or videos)",
                       (unsigned long)skipped);
             self.scopedURLs = scoped;
             NSArray *selection = [files copy];
@@ -1713,10 +1730,10 @@ void GSInstallButton(UIWindow *window) {
         objc_getAssociatedObject(window, &GSLauncherKey))
         return;
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:@"GoToHP" forState:UIControlStateNormal];
+    [button setTitle:@"Pixel" forState:UIControlStateNormal];
     button.backgroundColor = UIColor.secondarySystemBackgroundColor;
     button.layer.cornerRadius = 18;
-    button.accessibilityLabel = GSL(@"Open the GoToHP upload queue");
+    button.accessibilityLabel = GSL(@"Open the Pixel upload queue");
     [button addTarget:GSLauncher.class
                   action:@selector(open:)
         forControlEvents:UIControlEventTouchUpInside];
@@ -1740,7 +1757,7 @@ void GSInstallButton(UIWindow *window) {
     return @"dev.tqmane.gunshot.upload";
 }
 - (NSString *)activityTitle {
-    return GSL(@"Upload with GoToHP");
+    return GSL(@"Upload with Pixel");
 }
 - (UIImage *)activityImage {
     return [UIImage systemImageNamed:@"icloud.and.arrow.up"];

@@ -56,7 +56,7 @@ static void GSFail(id request, NSInteger code) {
                    code:code
                userInfo:@{
                    NSLocalizedDescriptionKey : GSL(
-                       @"Check the GoToHP queue for details. Native upload has not been used.")
+                       @"Check the Pixel queue for details. Native upload has not been used.")
                }];
     if (GSPhotosCompletionForClass(object_getClass(request)) == GSPhotosCompletionCode)
         // The legacy native API constructs an NSError from a numeric failure code.
