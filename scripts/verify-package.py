@@ -2,6 +2,9 @@
 from pathlib import Path
 import plistlib, subprocess, sys, tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import debfile
+
 scheme = sys.argv[1]
 assert scheme in ("rootless", "rootful", "jailed"), "unknown scheme"
 if scheme == "jailed":
@@ -38,7 +41,7 @@ def verify_backup_integration(binary):
 
 
 with tempfile.TemporaryDirectory() as d:
-    subprocess.run(["dpkg-deb", "-x", str(deb), d], check=True)
+    debfile.extract(deb, d)
     if scheme == "jailed":
         r = Path(d)
         binary = r / "Library/MobileSubstrate/DynamicLibraries/GunshotJailed.dylib"
@@ -74,11 +77,9 @@ with tempfile.TemporaryDirectory() as d:
             assert line.strip().startswith(
                 ("/System/Library/Frameworks/", "/usr/lib/")
             ), line
-        deps = subprocess.check_output(
-            ["dpkg-deb", "-f", str(deb), "Depends"], text=True
-        ).strip()
+        deps = debfile.field(deb, "Depends")
         assert deps == "firmware (>= 15.0)", deps
-        subprocess.run(["dpkg-deb", "-e", str(deb), str(r / "control")], check=True)
+        debfile.control(deb, r / "control")
         assert not any(
             (r / "control" / n).exists()
             for n in ("postinst", "prerm", "preinst", "postrm")
@@ -105,7 +106,7 @@ with tempfile.TemporaryDirectory() as d:
         )
         sys.exit(0)
     r = Path(d) / prefix
-    deps = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True)
+    deps = debfile.field(deb, "Depends")
     assert "com.opa334.libsandy (>= 1.1.6)" in deps, deps
     assert "rocketbootstrap" not in deps.lower(), deps
     assert "preferenceloader" not in deps.lower(), deps

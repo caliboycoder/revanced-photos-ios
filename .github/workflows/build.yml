@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 40
     env:
       THEOS: ${{ github.workspace }}/.theos-sdk
+      # Theos' dm.pl then needs no external lzma tool (no Homebrew on Intel runners).
+      THEOS_PLATFORM_DEB_COMPRESSION_TYPE: gzip
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
