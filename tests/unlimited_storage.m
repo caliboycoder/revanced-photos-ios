@@ -30,6 +30,15 @@ static id MainBundle(id object, SEL selector) {
     return ResourcesReady ? @"Unlimited storage" : value;
 }
 @end
+// OneGoogle menu configuration: Google One (ADS) cards on.
+@interface OGLAccountMenuConfiguration : NSObject
+- (BOOL)disableADSCardDataSource;
+@end
+@implementation OGLAccountMenuConfiguration
+- (BOOL)disableADSCardDataSource {
+    return NO;
+}
+@end
 // Photos 8.3.0 menu data source: no storage card without quota data.
 @interface PHSMyAccountMenuDataSource : NSObject
 - (BOOL)shouldShowStorageCard;
@@ -286,6 +295,8 @@ int main(int argc, const char **argv) {
             @"forcedStorageCards",
             @"storageCardHook",
             @"storageCardChecks",
+            @"adsCardHook",
+            @"adsCardOverrides",
             @"hostCardCalls",
             @"hostCardClasses",
             @"menuCardCalls",
@@ -298,8 +309,13 @@ int main(int argc, const char **argv) {
         [defaults setBool:YES forKey:@"GSShowUnlimitedStorage"];
         assert(menu.shouldShowStorageCard);
         assert([GSUnlimitedStorageSnapshot()[@"forcedStorageCards"] unsignedLongValue] >= 1);
+        OGLAccountMenuConfiguration *configuration = [OGLAccountMenuConfiguration new];
+        assert([GSUnlimitedStorageSnapshot()[@"adsCardHook"] boolValue]);
+        assert(configuration.disableADSCardDataSource);
+        assert([GSUnlimitedStorageSnapshot()[@"adsCardOverrides"] unsignedLongValue] == 1);
         [defaults setBool:NO forKey:@"GSShowUnlimitedStorage"];
         assert(!menu.shouldShowStorageCard);
+        assert(!configuration.disableADSCardDataSource);
         assert([[menu accountMenuCardData] count] == 1);
         NSDictionary *traced = GSUnlimitedStorageSnapshot();
         assert([traced[@"hostCardCalls"] unsignedLongValue] == 1 &&
