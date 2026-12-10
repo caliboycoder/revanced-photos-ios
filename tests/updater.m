@@ -127,6 +127,8 @@ int main(int argc, char **argv) {
             [base stringByAppendingFormat:@"download/%@/release-meta.json", GSPinnedTag()];
         assert([GSUpdaterReleasePage().absoluteString isEqual:page]);
         assert([GSMetaURL().absoluteString isEqual:meta]);
+        assert([GSLatestMetaURL().absoluteString
+            isEqual:[base stringByAppendingString:@"latest/download/release-meta.json"]]);
         assert([GSUpdaterCurrentVersion() hasPrefix:@"0123456 · "]);
         NSLog(@"PASS updater metadata validation, URL allowlist, Mach-O check and SHA-256");
         if (getenv("GS_TEST_ONLINE"))

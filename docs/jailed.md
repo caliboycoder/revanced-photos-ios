@@ -19,7 +19,7 @@ Google フォトの IPA ファイルに Gunshot を組み込むことで、通�
 
 ## 📦 必要なファイル
 
-[Releases](https://github.com/tqmane/gunshot/releases) または [GitHub Actions](https://github.com/tqmane/gunshot/actions) のビルド成果物から以下のファイルを入手します。
+[Releases](https://github.com/caliboycoder/revanced-photos-ios/releases) または [GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) のビルド成果物から以下のファイルを入手します（このフォークは `GunshotJailed.dylib` のみ公開。`.deb` は [上流](https://github.com/tqmane/gunshot/releases)）。
 
 | ファイル名 | 用途・同梱内容 |
 | :--- | :--- |

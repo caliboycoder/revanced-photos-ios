@@ -30,6 +30,19 @@ static id MainBundle(id object, SEL selector) {
     return ResourcesReady ? @"Unlimited storage" : value;
 }
 @end
+// Photos 8.3.0 menu data source: no storage card without quota data.
+@interface PHSMyAccountMenuDataSource : NSObject
+- (BOOL)shouldShowStorageCard;
+- (id)storageCardData;
+@end
+@implementation PHSMyAccountMenuDataSource
+- (BOOL)shouldShowStorageCard {
+    return NO;
+}
+- (id)storageCardData {
+    return nil;
+}
+@end
 @interface OGLBundle : NSObject
 + (id)oneGoogleResourceBundle;
 @end
@@ -247,13 +260,37 @@ int main(int argc, const char **argv) {
             containsObject:@"NSKVONotifying_OGLAccountMenuStorageCardData"]);
         assert([snapshot[@"cellUpdates"] unsignedLongValue] == (bentoOnly ? 0 : 1));
         NSSet *keys = [NSSet setWithArray:@[
-            @"implementation", @"available", @"enabled", @"status", @"legacyObserver",
-            @"bentoObserver", @"stringsReady", @"modelStateReads", @"modelTitleReads",
-            @"displayOverrides", @"archiveCalls", @"bentoControllers", @"cellUpdates",
-            @"titleCalls", @"nativeStorageState", @"displayStorageState", @"renderedStorageState",
-            @"cardClasses", @"controllerClasses"
+            @"implementation",
+            @"available",
+            @"enabled",
+            @"status",
+            @"legacyObserver",
+            @"bentoObserver",
+            @"stringsReady",
+            @"modelStateReads",
+            @"modelTitleReads",
+            @"displayOverrides",
+            @"archiveCalls",
+            @"bentoControllers",
+            @"cellUpdates",
+            @"titleCalls",
+            @"nativeStorageState",
+            @"displayStorageState",
+            @"renderedStorageState",
+            @"cardClasses",
+            @"controllerClasses",
+            @"forcedStorageCards",
+            @"storageCardHook"
         ]];
         assert([[NSSet setWithArray:snapshot.allKeys] isEqual:keys]);
+        // A menu without quota data shows the card only while the setting is on.
+        PHSMyAccountMenuDataSource *menu = [PHSMyAccountMenuDataSource new];
+        assert([snapshot[@"storageCardHook"] boolValue]);
+        [defaults setBool:YES forKey:@"GSShowUnlimitedStorage"];
+        assert(menu.shouldShowStorageCard);
+        assert([GSUnlimitedStorageSnapshot()[@"forcedStorageCards"] unsignedLongValue] >= 1);
+        [defaults setBool:NO forKey:@"GSShowUnlimitedStorage"];
+        assert(!menu.shouldShowStorageCard);
         [defaults removeObjectForKey:@"GSShowUnlimitedStorage"];
         NSLog(@"PASS Swift model reads with %@; KVO, native backing fields, coder restoration, "
               @"late resources, callbacks, on/off",

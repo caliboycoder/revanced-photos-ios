@@ -13,6 +13,8 @@ static NSInteger (*GSOriginalModelState)(id, SEL);
 static id (*GSOriginalModelTitle)(id, SEL), (*GSOriginalStorageTitle)(id, SEL, id),
     (*GSOriginalBentoController)(id, SEL);
 static void (*GSOriginalModelEncode)(id, SEL, id), (*GSOriginalCellUpdate)(id, SEL, id);
+static BOOL (*GSOriginalShowStorageCard)(id, SEL);
+static atomic_ulong GSForcedCards;
 static atomic_ulong GSModelStateReads, GSModelTitleReads, GSDisplayOverrides, GSArchiveCalls,
     GSBentoControllers, GSCellUpdates, GSTitleCalls;
 static atomic_long GSNativeState = -1, GSDisplayState = -1, GSRenderedState = -1;
@@ -52,6 +54,8 @@ NSDictionary *GSUnlimitedStorageSnapshot(void) {
             @"nativeStorageState" : @(atomic_load(&GSNativeState)),
             @"displayStorageState" : @(atomic_load(&GSDisplayState)),
             @"renderedStorageState" : @(atomic_load(&GSRenderedState)),
+            @"forcedStorageCards" : @(atomic_load(&GSForcedCards)),
+            @"storageCardHook" : @(GSOriginalShowStorageCard != NULL),
             @"cardClasses" : GSObservedCardClasses.array ?: @[],
             @"controllerClasses" : GSObservedControllerClasses.array ?: @[]
         };
@@ -148,6 +152,17 @@ static id GSStorageTitle(id cls, SEL selector, id item) {
     }
     return GSOriginalStorageTitle(cls, selector, item);
 }
+// Photos 8.3.0 shows the profile-menu storage card only when it has quota data
+// (-[PHSMyAccountMenuDataSource shouldShowStorageCard] is `quota != nil`). Some
+// accounts never get it, so there is no card to relabel. With the setting on, show
+// the card anyway; the display-model hooks above then make it "Unlimited storage".
+static BOOL GSShowStorageCard(id object, SEL selector) {
+    BOOL original = GSOriginalShowStorageCard(object, selector);
+    if (original || !GSUnlimitedStorageEnabled() || !GSUnlimitedTitle())
+        return original;
+    atomic_fetch_add(&GSForcedCards, 1);
+    return YES;
+}
 static IMP GSStorageReplace(Class cls, SEL selector, IMP replacement) {
     Method method = class_getInstanceMethod(cls, selector);
     IMP original = method_getImplementation(method);
@@ -218,6 +233,11 @@ void GSInstallUnlimitedStorage(void) {
             (IMP)GSStorageBentoController);
         GSBentoObserved = YES;
     }
+    Class menu = NSClassFromString(@"PHSMyAccountMenuDataSource");
+    if (GSStorageMethod(menu, @"shouldShowStorageCard", "B16@0:8") &&
+        GSStorageMethod(menu, @"storageCardData", "@16@0:8"))
+        GSOriginalShowStorageCard = (void *)GSStorageReplace(
+            menu, NSSelectorFromString(@"shouldShowStorageCard"), (IMP)GSShowStorageCard);
     GSStorageInstalled = YES;
     GSStorageStatus = @"installed";
 }
