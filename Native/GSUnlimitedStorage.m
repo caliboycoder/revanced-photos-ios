@@ -13,7 +13,8 @@ static NSInteger (*GSOriginalModelState)(id, SEL);
 static id (*GSOriginalModelTitle)(id, SEL), (*GSOriginalStorageTitle)(id, SEL, id),
     (*GSOriginalBentoController)(id, SEL);
 static void (*GSOriginalModelEncode)(id, SEL, id), (*GSOriginalCellUpdate)(id, SEL, id);
-static BOOL (*GSOriginalShowStorageCard)(id, SEL);
+static BOOL (*GSOriginalShowStorageCard)(id, SEL), (*GSOriginalDisableADSCards)(id, SEL);
+static atomic_ulong GSADSCardOverrides;
 static id (*GSOriginalHostCards)(id, SEL), (*GSOriginalMenuCards)(id, SEL);
 static atomic_ulong GSForcedCards, GSStorageCardChecks, GSHostCardCalls, GSMenuCardCalls;
 // Class names of the cards last returned by Photos and by the OneGoogle aggregator
@@ -61,6 +62,8 @@ NSDictionary *GSUnlimitedStorageSnapshot(void) {
             @"forcedStorageCards" : @(atomic_load(&GSForcedCards)),
             @"storageCardHook" : @(GSOriginalShowStorageCard != NULL),
             @"storageCardChecks" : @(atomic_load(&GSStorageCardChecks)),
+            @"adsCardHook" : @(GSOriginalDisableADSCards != NULL),
+            @"adsCardOverrides" : @(atomic_load(&GSADSCardOverrides)),
             @"hostCardCalls" : @(atomic_load(&GSHostCardCalls)),
             @"hostCardClasses" : GSHostCardClasses ?: @[],
             @"menuCardCalls" : @(atomic_load(&GSMenuCardCalls)),
@@ -173,6 +176,18 @@ static BOOL GSShowStorageCard(id object, SEL selector) {
     atomic_fetch_add(&GSForcedCards, 1);
     return YES;
 }
+// Photos 8.3.0's profile menu sends Photos' cards through OneGoogle's card
+// aggregator when the Google One (ADS) card source is on. The aggregator drops
+// every OGLAccountMenuStorageCardData from Photos and shows its own Google One
+// card instead, which some accounts never get. With the setting on, the menu
+// skips that source and shows Photos' own cards, including the storage card.
+static BOOL GSDisableADSCards(id object, SEL selector) {
+    BOOL original = GSOriginalDisableADSCards(object, selector);
+    if (original || !GSUnlimitedStorageEnabled() || !GSUnlimitedTitle())
+        return original;
+    atomic_fetch_add(&GSADSCardOverrides, 1);
+    return YES;
+}
 static NSArray<NSString *> *GSCardClassNames(id cards) {
     if (![cards isKindOfClass:NSArray.class])
         return @[ cards ? NSStringFromClass(object_getClass(cards)) : @"nil" ];
@@ -278,6 +293,12 @@ void GSInstallUnlimitedStorage(void) {
         GSStorageMethod(menu, @"storageCardData", "@16@0:8"))
         GSOriginalShowStorageCard = (void *)GSStorageReplace(
             menu, NSSelectorFromString(@"shouldShowStorageCard"), (IMP)GSShowStorageCard);
+    Class configuration = NSClassFromString(@"OGLAccountMenuConfiguration");
+    if (GSOriginalShowStorageCard &&
+        GSStorageMethod(configuration, @"disableADSCardDataSource", boolGetter))
+        GSOriginalDisableADSCards = (void *)GSStorageReplace(
+            configuration, NSSelectorFromString(@"disableADSCardDataSource"),
+            (IMP)GSDisableADSCards);
     // Diagnostics only: which cards reach the profile menu.
     if (GSStorageMethod(menu, @"accountMenuCardData", "@16@0:8"))
         GSOriginalHostCards = (void *)GSStorageReplace(
