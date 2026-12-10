@@ -14,7 +14,11 @@ static id (*GSOriginalModelTitle)(id, SEL), (*GSOriginalStorageTitle)(id, SEL, i
     (*GSOriginalBentoController)(id, SEL);
 static void (*GSOriginalModelEncode)(id, SEL, id), (*GSOriginalCellUpdate)(id, SEL, id);
 static BOOL (*GSOriginalShowStorageCard)(id, SEL);
-static atomic_ulong GSForcedCards;
+static id (*GSOriginalHostCards)(id, SEL), (*GSOriginalMenuCards)(id, SEL);
+static atomic_ulong GSForcedCards, GSStorageCardChecks, GSHostCardCalls, GSMenuCardCalls;
+// Class names of the cards last returned by Photos and by the OneGoogle aggregator
+// that feeds the profile menu (no account data).
+static NSArray<NSString *> *GSHostCardClasses, *GSMenuCardClasses;
 static atomic_ulong GSModelStateReads, GSModelTitleReads, GSDisplayOverrides, GSArchiveCalls,
     GSBentoControllers, GSCellUpdates, GSTitleCalls;
 static atomic_long GSNativeState = -1, GSDisplayState = -1, GSRenderedState = -1;
@@ -56,6 +60,11 @@ NSDictionary *GSUnlimitedStorageSnapshot(void) {
             @"renderedStorageState" : @(atomic_load(&GSRenderedState)),
             @"forcedStorageCards" : @(atomic_load(&GSForcedCards)),
             @"storageCardHook" : @(GSOriginalShowStorageCard != NULL),
+            @"storageCardChecks" : @(atomic_load(&GSStorageCardChecks)),
+            @"hostCardCalls" : @(atomic_load(&GSHostCardCalls)),
+            @"hostCardClasses" : GSHostCardClasses ?: @[],
+            @"menuCardCalls" : @(atomic_load(&GSMenuCardCalls)),
+            @"menuCardClasses" : GSMenuCardClasses ?: @[],
             @"cardClasses" : GSObservedCardClasses.array ?: @[],
             @"controllerClasses" : GSObservedControllerClasses.array ?: @[]
         };
@@ -158,10 +167,38 @@ static id GSStorageTitle(id cls, SEL selector, id item) {
 // the card anyway; the display-model hooks above then make it "Unlimited storage".
 static BOOL GSShowStorageCard(id object, SEL selector) {
     BOOL original = GSOriginalShowStorageCard(object, selector);
+    atomic_fetch_add(&GSStorageCardChecks, 1);
     if (original || !GSUnlimitedStorageEnabled() || !GSUnlimitedTitle())
         return original;
     atomic_fetch_add(&GSForcedCards, 1);
     return YES;
+}
+static NSArray<NSString *> *GSCardClassNames(id cards) {
+    if (![cards isKindOfClass:NSArray.class])
+        return @[ cards ? NSStringFromClass(object_getClass(cards)) : @"nil" ];
+    NSMutableArray *names = [NSMutableArray array];
+    for (id card in cards)
+        if (names.count < 12)
+            [names addObject:NSStringFromClass(object_getClass(card))];
+    return names;
+}
+static id GSHostCards(id object, SEL selector) {
+    id cards = GSOriginalHostCards(object, selector);
+    atomic_fetch_add(&GSHostCardCalls, 1);
+    NSArray *names = GSCardClassNames(cards);
+    @synchronized(GSStorageLock) {
+        GSHostCardClasses = names;
+    }
+    return cards;
+}
+static id GSMenuCards(id object, SEL selector) {
+    id cards = GSOriginalMenuCards(object, selector);
+    atomic_fetch_add(&GSMenuCardCalls, 1);
+    NSArray *names = GSCardClassNames(cards);
+    @synchronized(GSStorageLock) {
+        GSMenuCardClasses = names;
+    }
+    return cards;
 }
 static IMP GSStorageReplace(Class cls, SEL selector, IMP replacement) {
     Method method = class_getInstanceMethod(cls, selector);
@@ -241,6 +278,16 @@ void GSInstallUnlimitedStorage(void) {
         GSStorageMethod(menu, @"storageCardData", "@16@0:8"))
         GSOriginalShowStorageCard = (void *)GSStorageReplace(
             menu, NSSelectorFromString(@"shouldShowStorageCard"), (IMP)GSShowStorageCard);
+    // Diagnostics only: which cards reach the profile menu.
+    if (GSStorageMethod(menu, @"accountMenuCardData", "@16@0:8"))
+        GSOriginalHostCards = (void *)GSStorageReplace(
+            menu, NSSelectorFromString(@"accountMenuCardData"), (IMP)GSHostCards);
+    Class aggregator = NSClassFromString(
+        @"_TtC102googlemac_iPhone_Shared_OneGoogle_AccountSelector_Cards_Implementation_"
+        @"OGLAggregatorCardDataSourceImpl31OGLAggregatorCardDataSourceImpl");
+    if (GSStorageMethod(aggregator, @"accountMenuCardData", "@16@0:8"))
+        GSOriginalMenuCards = (void *)GSStorageReplace(
+            aggregator, NSSelectorFromString(@"accountMenuCardData"), (IMP)GSMenuCards);
     GSStorageInstalled = YES;
     GSStorageStatus = @"installed";
 }

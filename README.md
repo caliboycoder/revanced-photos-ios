@@ -55,7 +55,6 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
 | Hide storage offers | Settings > Appearance | Off by default. Hides the Google One low-storage and upgrade banners of Photos 8.3.0; quota itself is unchanged. Applies at the next launch. |
-| Unlimited storage card | Settings > Appearance > Show unlimited storage | Photos 8.3.0 hides the profile-menu storage card when it has no quota data; with this setting on, the card is shown as "Unlimited storage". Display only. |
 | Developer link | Settings > Developer | GitHub [@caliboycoder](https://github.com/caliboycoder). |
 
 ### Bug fixes

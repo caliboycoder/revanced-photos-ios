@@ -34,6 +34,7 @@ static id MainBundle(id object, SEL selector) {
 @interface PHSMyAccountMenuDataSource : NSObject
 - (BOOL)shouldShowStorageCard;
 - (id)storageCardData;
+- (id)accountMenuCardData;
 @end
 @implementation PHSMyAccountMenuDataSource
 - (BOOL)shouldShowStorageCard {
@@ -41,6 +42,9 @@ static id MainBundle(id object, SEL selector) {
 }
 - (id)storageCardData {
     return nil;
+}
+- (id)accountMenuCardData {
+    return @[ NSObject.new ];
 }
 @end
 @interface OGLBundle : NSObject
@@ -280,7 +284,12 @@ int main(int argc, const char **argv) {
             @"cardClasses",
             @"controllerClasses",
             @"forcedStorageCards",
-            @"storageCardHook"
+            @"storageCardHook",
+            @"storageCardChecks",
+            @"hostCardCalls",
+            @"hostCardClasses",
+            @"menuCardCalls",
+            @"menuCardClasses"
         ]];
         assert([[NSSet setWithArray:snapshot.allKeys] isEqual:keys]);
         // A menu without quota data shows the card only while the setting is on.
@@ -291,6 +300,11 @@ int main(int argc, const char **argv) {
         assert([GSUnlimitedStorageSnapshot()[@"forcedStorageCards"] unsignedLongValue] >= 1);
         [defaults setBool:NO forKey:@"GSShowUnlimitedStorage"];
         assert(!menu.shouldShowStorageCard);
+        assert([[menu accountMenuCardData] count] == 1);
+        NSDictionary *traced = GSUnlimitedStorageSnapshot();
+        assert([traced[@"hostCardCalls"] unsignedLongValue] == 1 &&
+               [traced[@"hostCardClasses"] isEqual:@[ @"NSObject" ]] &&
+               [traced[@"storageCardChecks"] unsignedLongValue] >= 2);
         [defaults removeObjectForKey:@"GSShowUnlimitedStorage"];
         NSLog(@"PASS Swift model reads with %@; KVO, native backing fields, coder restoration, "
               @"late resources, callbacks, on/off",
