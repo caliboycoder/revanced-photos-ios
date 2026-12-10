@@ -234,7 +234,10 @@ void GSInstallUnlimitedStorage(void) {
         GSBentoObserved = YES;
     }
     Class menu = NSClassFromString(@"PHSMyAccountMenuDataSource");
-    if (GSStorageMethod(menu, @"shouldShowStorageCard", "B16@0:8") &&
+    // BOOL is "B" on iPhone and "c" on Intel Macs (native fixtures).
+    char boolGetter[16];
+    snprintf(boolGetter, sizeof boolGetter, "%s16@0:8", @encode(BOOL));
+    if (GSStorageMethod(menu, @"shouldShowStorageCard", boolGetter) &&
         GSStorageMethod(menu, @"storageCardData", "@16@0:8"))
         GSOriginalShowStorageCard = (void *)GSStorageReplace(
             menu, NSSelectorFromString(@"shouldShowStorageCard"), (IMP)GSShowStorageCard);
