@@ -7,7 +7,7 @@
 It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed** environments (Sideloading, TrollStore, and LiveContainer).
 
 > [!NOTE]
-> **This fork** ([caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios)) is built and tested for **LiveContainer**. Its [releases](https://github.com/caliboycoder/revanced-photos-ios/releases) contain `GunshotJailed.dylib` only, and the dylib updates itself from GoToHP Settings > Updates > **Check for updates**. The jailbreak packages below come from the upstream project, [tqmane/gunshot](https://github.com/tqmane/gunshot).
+> **This fork** ([caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios)) is built and tested for **LiveContainer**. Its [releases](https://github.com/caliboycoder/revanced-photos-ios/releases) contain `GunshotJailed.dylib` only, and the dylib updates itself from Pixel settings > Updates > **Check for updates**. The jailbreak packages below come from the upstream project, [tqmane/gunshot](https://github.com/tqmane/gunshot).
 
 ---
 
@@ -30,7 +30,7 @@ It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed
   - Exports the current full-size PhotoKit rendition without additional re-encoding, preserving edits, portrait effects, and camera crops.
   - Uploads both the edited JPEG/HEIC and original RAW for RAW+JPEG assets, preserves RAW-only assets, and pairs the matching still and video components of **Live Photos**.
 - **Native UI Integration**:
-  - Integrates the "GoToHP Settings" menu directly into the Google Photos profile sheet.
+  - Integrates the "Pixel settings" menu directly into the Google Photos profile sheet.
   - Optional banner to display the authentic Google Pixel "Unlimited storage" badge.
 - **Multilingual Support**:
   - Fully localized in English and Japanese (includes embedded Simplified Chinese and Vietnamese catalogs).
@@ -45,7 +45,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 
 | Feature | Where | Notes |
 | :--- | :--- | :--- |
-| Check for updates | GoToHP Settings > Updates | Reads the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest) of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Shows "Up to date" when there is nothing new. Copies injected into an IPA open the release page instead. Test builds also check the latest release, so they move on to it after a merge. |
+| Check for updates | Pixel settings > Updates | Reads the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest) of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Shows "Up to date" when there is nothing new. Copies injected into an IPA open the release page instead. Test builds also check the latest release, so they move on to it after a merge. |
 | Upload from Files | Uploads > Choose from Files | Photos and videos from the Files app, including whole folders (searched recursively). |
 | Not backed up | Settings > Library | Lists items with no GoToHP upload. **Check with Google** looks up each item's exact file fingerprint in your library without uploading anything. |
 | Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact GoToHP upload not edited since, or a Check with Google match). **Check N more with Google** confirms older GoToHP uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
@@ -55,6 +55,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
 | Hide storage offers | Settings > Appearance | Off by default. Hides the Google One low-storage and upgrade banners of Photos 8.3.0; quota itself is unchanged. Applies at the next launch. |
+| Pixel settings | Profile menu | The settings entry is named "Pixel settings". Sections: Connection status, Account, Appearance, Google Photos integration, Library, Upload settings, Queue management, Upload history, Updates, Diagnostics, Developer. |
 | Developer link | Settings > Developer | GitHub [@caliboycoder](https://github.com/caliboycoder). |
 | Unlimited storage card | Settings > Appearance > Show unlimited storage | Photos 8.3.0 hid the profile-menu storage card for accounts without quota data, and OneGoogle's Google One card source dropped Photos' own storage card. With the setting on, the card is shown and labelled "Unlimited storage" (display only; Google One offer cards in the menu are hidden while it is on). |
 
@@ -67,6 +68,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | A failed config load closes the upload engine instead of leaking it. | [#75](https://github.com/tqmane/gunshot/issues/75) |
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
+| Photos uploaded with GoToHP showed as "No GoToHP upload" again once their jobs left the upload history (for example after Clear completed history), or when a re-import matched an earlier upload without a photo link. Uploads are now remembered separately from the history. | — |
 | Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
 | Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
 | The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |
@@ -77,7 +79,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 
 <p>
   <img src="docs/images/unlimited-storage.png" width="240" alt="Unlimited storage card in Google Photos profile menu">
-  <img src="docs/images/profile-menu.png" width="240" alt="GoToHP Settings entry in profile menu">
+  <img src="docs/images/profile-menu.png" width="240" alt="Pixel settings entry in profile menu">
 </p>
 <p>
   <img src="docs/images/upload-settings.png" width="240" alt="Upload settings showing signed-in account and quality profiles">
@@ -114,7 +116,7 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 - **Using LiveContainer** (what this fork is tested with):
   1. Download `GunshotJailed.dylib` from the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest).
   2. Put it in the LiveContainer Tweaks folder used by Google Photos (keep the name `GunshotJailed.dylib`), with no other Gunshot dylib enabled.
-  3. Open Google Photos from LiveContainer. Later versions install from **GoToHP Settings > Updates > Check for updates**; close and reopen the app to apply.
+  3. Open Google Photos from LiveContainer. Later versions install from **Pixel settings > Updates > Check for updates**; close and reopen the app to apply.
   - Photo access is granted to LiveContainer itself (iOS Settings > LiveContainer > Photos).
 
 > [!IMPORTANT]
@@ -134,7 +136,7 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 1. **Launch Google Photos and Sign In**
    - GoToHP automatically connects to your active Google account in the background. No manual token setup needed.
 2. **Review Upload Settings**
-   - Tap your **Profile icon → GoToHP Settings**.
+   - Tap your **Profile icon → Pixel settings**.
    - Choose your desired upload quality (Original / Storage Saver / Account Storage).
 3. **Upload Photos & Videos**
    - **Automatic Native Backup**:

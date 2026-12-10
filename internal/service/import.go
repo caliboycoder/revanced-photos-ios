@@ -152,6 +152,14 @@ func (e *Engine) seal(j *Job) (any, error) {
 			continue
 		}
 		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State != "cancelled" {
+			// The same media is already queued or uploaded: keep this import's library
+			// link on that job, or the asset would look not backed up.
+			if old.Asset == "" && j.Asset != "" {
+				old.Asset = j.Asset
+				if old.State == "completed" && old.Completed > 0 {
+					e.recordUploaded(uploadedRecord{Asset: j.Asset, Completed: old.Completed, Quality: old.Quality, Account: old.Account})
+				}
+			}
 			j.State = "cancelled"
 			if err := e.save(); err != nil {
 				return nil, err

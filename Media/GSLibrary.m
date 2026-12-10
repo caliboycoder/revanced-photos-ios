@@ -88,6 +88,29 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
             cursor = following > cursor ? following : -1;
         }
     }
+    // Uploads remembered by the queue after their history was cleared.
+    cursor = 0;
+    while (cursor >= 0) {
+        @autoreleasepool {
+            NSDictionary *page = GSRequest(@{@"op" : @"uploaded", @"cursor" : @(cursor)}, nil);
+            if (![page isKindOfClass:NSDictionary.class])
+                break; // The upload history above still applies.
+            NSArray *items = page[@"items"];
+            for (NSDictionary *item in [items isKindOfClass:NSArray.class] ? items : @[]) {
+                NSString *asset = [item isKindOfClass:NSDictionary.class] ? item[@"a"] : nil;
+                if (![asset isKindOfClass:NSString.class] || !asset.length)
+                    continue;
+                NSTimeInterval completed = [item[@"c"] doubleValue];
+                BOOL full = ![item[@"q"] isEqual:@"saver"];
+                if (completed > fabs([times[asset] doubleValue]))
+                    times[asset] = @(full ? completed : -completed);
+                byAsset[asset] = @(GSLibraryStatusUploaded);
+            }
+            id next = page[@"next"];
+            NSInteger following = [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
+            cursor = following > cursor ? following : -1;
+        }
+    }
     GSHistoryIndex *index = [GSHistoryIndex new];
     index.jobCount = count;
     index.byAsset = byAsset;

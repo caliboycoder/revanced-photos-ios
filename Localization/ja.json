@@ -1,7 +1,7 @@
 {
   "Check the GoToHP queue for details. Native upload has not been used.": "GoToHP のキューで状態を確認してください。純正アップロードには切り替えていません。",
   "Original quality (original data available)": "オリジナル画質（原本データあり）",
-  "GoToHP settings": "GoToHP の設定",
+  "Pixel settings": "Pixel の設定",
   "Liquid Glass for the bottom bar and search button. Requires iOS 26 or later.": "下部バーと検索ボタンを Liquid Glass にします。iOS 26 以降で利用できます。",
   "Restart Google Photos to apply the Liquid Glass change.": "Liquid Glass の変更を反映するには Google Photos を再起動してください。",
   "The selected photos could not be retrieved.": "選択した写真を取得できませんでした。",

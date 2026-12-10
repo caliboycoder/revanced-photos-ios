@@ -128,7 +128,7 @@ int main(void) {
         NSIndexPath *own = [NSIndexPath indexPathForRow:0 inSection:1],
                     *other = [NSIndexPath indexPathForRow:0 inSection:0];
         assert([[[source accountMenuViewController:controller
-                             customItemAtIndexPath:own] title] isEqual:GSL(@"GoToHP settings")]);
+                             customItemAtIndexPath:own] title] isEqual:GSL(@"Pixel settings")]);
         GSFixtureNode *session = [GSFixtureNode new], *presenter = [GSFixtureNode new],
                       *deps = [GSFixtureNode new];
         session.accountMenuPresenter = presenter;

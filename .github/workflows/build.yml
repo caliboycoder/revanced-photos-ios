@@ -132,7 +132,7 @@ jobs:
           {
             echo "Built from $GITHUB_SHA."
             echo
-            echo "LiveContainer: put GunshotJailed.dylib in the Tweaks folder of Google Photos. From this build on, GoToHP Settings > Check for updates installs newer builds."
+            echo "LiveContainer: put GunshotJailed.dylib in the Tweaks folder of Google Photos. From this build on, Pixel settings > Check for updates installs newer builds."
             echo
             echo "GunshotJailed.dylib SHA-256: $(sha256sum GunshotJailed.dylib | cut -d' ' -f1)"
           } > notes.md

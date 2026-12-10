@@ -25,6 +25,9 @@ type Engine struct {
 	// offlineTimer stops running uploads once the app has been away (or offline) for
 	// offlineGrace; a quick app switch or network blip does not restart them.
 	offlineTimer *time.Timer
+	// uploaded / uploadedList: assets known to be uploaded (uploaded.go); guarded by mu.
+	uploaded     map[string]int
+	uploadedList []uploadedRecord
 	wg           sync.WaitGroup
 	fault        bool
 }
@@ -73,6 +76,8 @@ func Open(root string, runner Runner) (*Engine, error) {
 	if e = en.save(); e != nil {
 		return nil, e
 	}
+	en.loadUploaded()
+	en.recordCompletedJobs()
 	return en, nil
 }
 func (e *Engine) jobDir(id string) string { return filepath.Join(e.root, "media", id) }

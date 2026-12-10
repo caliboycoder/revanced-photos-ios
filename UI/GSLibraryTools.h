@@ -2,7 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <Photos/Photos.h>
 
-// Library tools opened from GoToHP Settings. Each controller is pushed onto the
+// Library tools opened from Pixel settings. Each controller is pushed onto the
 // settings navigation controller.
 
 // Photos and videos with no GoToHP upload and no verified copy; can upload them or

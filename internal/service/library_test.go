@@ -209,3 +209,95 @@ func TestStoppedEngineRejectsRequests(t *testing.T) {
 		t.Fatal("stopped engine answered")
 	}
 }
+
+func uploadedAssets(t *testing.T, e *Engine) map[string]bool {
+	t.Helper()
+	found := map[string]bool{}
+	b, _ := json.Marshal(map[string]any{"op": "uploaded", "cursor": 0})
+	var out struct {
+		Ok   bool
+		Data struct {
+			Items []struct {
+				A string
+				S string
+			}
+		}
+	}
+	if err := json.Unmarshal(e.HandleJSON(b, "settings"), &out); err != nil || !out.Ok {
+		t.Fatal("uploaded op failed")
+	}
+	for _, item := range out.Data.Items {
+		if item.S == "completed" {
+			found[item.A] = true
+		}
+	}
+	return found
+}
+
+// Clearing the completed history must not make uploaded photos look not backed up.
+func TestUploadedAssetsSurviveClearAndRestart(t *testing.T) {
+	e := newEngine(t, func(context.Context, []string, string, string, func(Progress)) (string, error) {
+		return "media-key", nil
+	})
+	j := importWith(t, e, "asset-uploaded/L0/001", "photo")
+	e.HandleJSON([]byte(`{"op":"conditions","online":true,"wifi":true}`), "daemon")
+	e.Tick()
+	waitIdle(t, e)
+	if j.State != "completed" || !uploadedAssets(t, e)["asset-uploaded/L0/001"] {
+		t.Fatalf("completed upload not recorded: %+v", j)
+	}
+	e.HandleJSON([]byte(`{"op":"clear_completed"}`), "settings")
+	if len(e.state.Jobs) != 0 || !uploadedAssets(t, e)["asset-uploaded/L0/001"] {
+		t.Fatal("record lost when the history was cleared")
+	}
+	e.Close()
+	next, err := Open(e.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !uploadedAssets(t, next)["asset-uploaded/L0/001"] {
+		t.Fatal("record lost on restart")
+	}
+}
+
+// A re-import of media already uploaded without a library link adds the link.
+func TestDuplicateImportKeepsLibraryLink(t *testing.T) {
+	e := newEngine(t, nil)
+	old := importWith(t, e, "", "same")
+	old.State = "completed"
+	old.Completed = 1700000000
+	old.OriginalPolicy = 1
+	importWith(t, e, "asset-dup/L0/001", "same")
+	if old.Asset != "asset-dup/L0/001" || !uploadedAssets(t, e)["asset-dup/L0/001"] {
+		t.Fatalf("duplicate import dropped the link: %+v", old)
+	}
+}
+
+// Older builds' completed jobs with a link are recorded once at startup.
+func TestCompletedJobsAreRecordedAtOpen(t *testing.T) {
+	e := newEngine(t, nil)
+	j := importWith(t, e, "asset-old/L0/001", "older")
+	j.State = "completed"
+	j.Completed = 1700000000
+	if err := e.save(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Open(e.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !uploadedAssets(t, next)["asset-old/L0/001"] {
+		t.Fatal("existing completed job not recorded")
+	}
+	raw, _ := os.ReadFile(filepath.Join(e.root, "uploaded.jsonl"))
+	if strings.Count(string(raw), "asset-old") != 1 {
+		t.Fatalf("record written more than once: %q", raw)
+	}
+	if _, err := Open(e.root, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(e.root, "uploaded.jsonl"))
+	if strings.Count(string(raw), "asset-old") != 1 {
+		t.Fatalf("record rewritten on every start: %q", raw)
+	}
+}
