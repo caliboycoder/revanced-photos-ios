@@ -132,7 +132,7 @@ static void GSUploadAssets(UIViewController *controller, NSArray<PHAsset *> *ass
         NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![account isKindOfClass:NSString.class] || !account.length || !identity.length) {
-                GSShowMessage(controller, GSL(@"Upload with GoToHP"),
+                GSShowMessage(controller, GSL(@"Upload with Pixel"),
                               GSL(@"Connect or refresh your account."));
                 return;
             }
@@ -147,7 +147,7 @@ static void GSUploadAssets(UIViewController *controller, NSArray<PHAsset *> *ass
                         finished(state);
                 });
             if (!started)
-                GSShowMessage(controller, GSL(@"Upload with GoToHP"),
+                GSShowMessage(controller, GSL(@"Upload with Pixel"),
                               GSL(@"Wait for the operation to finish, then retry."));
             else if (finished)
                 finished(GSBatchImportSnapshot());
@@ -222,10 +222,10 @@ static void GSKeepAwake(BOOL awake) {
             }
         }
         NSString *summary =
-            !history ? GSL(@"GoToHP request failed. Check the account, storage and queue in this "
+            !history ? GSL(@"Pixel request failed. Check the account, storage and queue in this "
                            @"app.")
                      : [NSString stringWithFormat:GSL(@"%lu of %lu photos and videos have no "
-                                                      @"GoToHP upload and no checked copy."),
+                                                      @"Pixel upload and no checked copy."),
                                                   (unsigned long)missing.count,
                                                   (unsigned long)library.count];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -252,7 +252,7 @@ static void GSKeepAwake(BOOL awake) {
         [sheet addAction:[UIAlertAction
                              actionWithTitle:[NSString
                                                  stringWithFormat:GSL(@"Upload all %lu with "
-                                                                      @"GoToHP"),
+                                                                      @"Pixel"),
                                                                   (unsigned long)self.assets.count]
                                        style:UIAlertActionStyleDefault
                                      handler:^(UIAlertAction *action) {
@@ -393,7 +393,7 @@ static void GSKeepAwake(BOOL awake) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return GSL(@"Items uploaded by Google Photos' own backup are recognized only after Check with "
-               @"Google. Uploads made with GoToHP before this update are matched by file name "
+               @"Google. Uploads made with Pixel before this update are matched by file name "
                @"and date.");
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
@@ -422,7 +422,7 @@ static void GSKeepAwake(BOOL awake) {
                                             message:nil
                                      preferredStyle:UIAlertControllerStyleActionSheet];
     if (!self.checking) {
-        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload with GoToHP")
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload with Pixel")
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *action) {
                                                     [self uploadAssets:@[ asset ]];
@@ -525,7 +525,7 @@ static void GSKeepAwake(BOOL awake) {
                 if (uploaded > 0 && full &&
                     asset.modificationDate.timeIntervalSince1970 <= uploaded + 60)
                     reason =
-                        [NSString stringWithFormat:GSL(@"Uploaded by GoToHP on %@"),
+                        [NSString stringWithFormat:GSL(@"Uploaded by Pixel on %@"),
                                                    GSDateText([NSDate
                                                        dateWithTimeIntervalSince1970:uploaded])];
                 else if ([GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusVerified)
@@ -555,7 +555,7 @@ static void GSKeepAwake(BOOL awake) {
             for (PHAsset *asset in candidates)
                 [self.selected addObject:asset.localIdentifier];
             self.summary = history ? nil
-                                   : GSL(@"GoToHP request failed. Check the account, storage and "
+                                   : GSL(@"Pixel request failed. Check the account, storage and "
                                          @"queue in this app.");
             [self updateSelection];
         });
@@ -580,14 +580,14 @@ static void GSKeepAwake(BOOL awake) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0)
         return GSL(@"Only items with proof of a full-quality copy are listed: an upload of exactly "
-                   @"this item by GoToHP that it was not edited after, or an exact match found by "
+                   @"this item by Pixel that it was not edited after, or an exact match found by "
                    @"Check with Google. Storage saver uploads are not listed.");
     if (self.loading || self.assets.count)
         return nil;
     return self.unverified.count
                ? GSL(@"Nothing is proven to be in Google Photos yet. Tap Check with Google above "
-                     @"to confirm the items GoToHP uploaded earlier.")
-               : GSL(@"Nothing to delete yet. Items appear here after GoToHP uploads them in "
+                     @"to confirm the items Pixel uploaded earlier.")
+               : GSL(@"Nothing to delete yet. Items appear here after Pixel uploads them in "
                      @"original quality, or after Check with Google (in Not backed up) finds "
                      @"them in your library.");
 }
@@ -683,7 +683,7 @@ static void GSKeepAwake(BOOL awake) {
             cell.textLabel.text = [NSString stringWithFormat:GSL(@"Check %lu more with Google"),
                                                              (unsigned long)self.unverified.count];
             cell.detailTextLabel.text =
-                GSL(@"GoToHP uploaded these earlier, or they changed after the upload. Each item "
+                GSL(@"Pixel uploaded these earlier, or they changed after the upload. Each item "
                     @"on this iPhone is read and looked up by its exact fingerprint; nothing is "
                     @"uploaded. Matches are added to this list.");
         }
@@ -1265,8 +1265,8 @@ static NSString *GSProblemText(NSDictionary *job) {
             if (self.busy)
                 return;
             self.summary =
-                failed ? GSL(@"GoToHP request failed. Check the account, storage and queue in "
-                             @"this app.")
+                failed       ? GSL(@"Pixel request failed. Check the account, storage and queue in "
+                                         @"this app.")
                 : jobs.count ? [NSString stringWithFormat:GSL(@"%lu uploads need attention"),
                                                           (unsigned long)jobs.count]
                              : GSL(@"No problems. Every upload finished or is on its way.");

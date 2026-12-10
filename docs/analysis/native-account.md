@@ -8,11 +8,11 @@
 
 ユーザーの同一 iPhone では Safari と注入なしの Google Photos でログインでき、Sideloadly の `Inject dylibs/frameworks` を有効にすると Google の認証画面が「安全性を確認できなかった」と拒否した。注入なしでログインした後、tweak を追加すると起動できた。
 
-この比較は注入に伴う変更が関係することを示すが、GoToHP の特定フックと Sideloadly が追加するコードのどちらが原因かは未確定。今回の変更は Google の安全性判定を回避するものではない。既存のログインを保持して更新し、ログイン済みアプリを削除しない。
+この比較は注入に伴う変更が関係することを示すが、Pixel の特定フックと Sideloadly が追加するコードのどちらが原因かは未確定。今回の変更は Google の安全性判定を回避するものではない。既存のログインを保持して更新し、ログイン済みアプリを削除しない。
 
 ## メニュー
 
-`PHSMyAccountMenuDataSource` の以下の既存カスタム項目 API に、1 セクション・1 行の「GoToHP の設定」を追加する。
+`PHSMyAccountMenuDataSource` の以下の既存カスタム項目 API に、1 セクション・1 行の「Pixel の設定」を追加する。
 
 | Selector | Encoding |
 |---|---|
@@ -29,7 +29,7 @@
 
 1. `PHSAccountManagerImpl.viewingAccount` の戻り値を変えず、既存 manager を weak 参照する。
 2. `PHSAccount._ssoIdentity` の型を検証し、`hasValidAuth`、`userID`、`userEmail` から現在のアカウントのメタデータを取得する。
-3. Google Photosを起動してログイン情報が利用可能になると、jailed / jailbreakとも `account_native` でこのアカウントを自動接続する。GoToHP画面を開く必要はない。入力欄にトークンを貼り付ける必要はない。
+3. Google Photosを起動してログイン情報が利用可能になると、jailed / jailbreakとも `account_native` でこのアカウントを自動接続する。Pixel画面を開く必要はない。入力欄にトークンを貼り付ける必要はない。
 4. Go core の `Api.BearerToken` は、native binding に対して C ABI provider を呼ぶ。
 5. `photosSSOService.fetcherAuthorizerForAccountID:scopes:` から `photos.native` scope の既存 SSO authorizer を取得し、`authorizeRequest:completionHandler:` に Google Photos の HTTPS URL のリクエストを渡す。このリクエスト自体は送信しない。
 6. native authorizer が更新した Authorization ヘッダーから bearer を受け取り、gotohp の API 呼び出しに使う。アカウント接続時は既存のリモート hash lookup により API が受け付けることを検証してから binding を保存する。
@@ -38,7 +38,7 @@
 
 永続化するのは email と `gunshot_native_id` のみ。access token、refresh token、Cookie、Keychain の内容はファイルや診断ログに保存しない。Android master token への変換・ログインセッション全件抽出・認証 URL の書き換えは行わない。
 
-トークン取得前後で現在の account ID とログイン状態を確認する。アカウント切り替え・サインアウト時には以前のキューを別のアカウントに送らず失敗させる。元のアカウントへ戻して GoToHP を開き、失敗したジョブを retry する。SSO はメインスレッドで呼び、Go の worker は最大 30 秒待つ。メインスレッドを待機させない。native token を得られなくても Android 認証へフォールバックしない。
+トークン取得前後で現在の account ID とログイン状態を確認する。アカウント切り替え・サインアウト時には以前のキューを別のアカウントに送らず失敗させる。元のアカウントへ戻して Pixel を開き、失敗したジョブを retry する。SSO はメインスレッドで呼び、Go の worker は最大 30 秒待つ。メインスレッドを待機させない。native token を得られなくても Android 認証へフォールバックしない。
 
 ## 制約と検証
 
@@ -118,4 +118,4 @@ C ABI テストでも数値の拒否、JSON boolean の受理と online=true の
 
 `GSAccountConnection` を両方の起動フックから開始する。SSO manager/identityがまだ利用できなければ2秒のmetadataポーリングで待つ。ログイン前には認証要求を送らず、identityが利用可能になるとworkerから `account_native` を実行する。成功後の通常ポーリングは認証RPCを送らない。失敗後は60秒間隔、前面復帰では再確認し、5秒以内の重複通知を抑止する。サインアウト・identity変更も検出し、古い取得結果を新しいアカウントの接続成功として扱わない。
 
-GoToHP画面の `viewDidLoad` から自動接続を開始する処理は削除。「再接続」は明示的な再試行として残す。設定画面を開かないnative fixtureをjailed/jailbreak × 新旧APIで実行する。当時の UIKit fixture も設定を提示する前の自動接続を検証したが、この fixture は削除済み。診断の `accountConnection` は状態だけで、アカウントIDやトークンを含めない。
+Pixel画面の `viewDidLoad` から自動接続を開始する処理は削除。「再接続」は明示的な再試行として残す。設定画面を開かないnative fixtureをjailed/jailbreak × 新旧APIで実行する。当時の UIKit fixture も設定を提示する前の自動接続を検証したが、この fixture は削除済み。診断の `accountConnection` は状態だけで、アカウントIDやトークンを含めない。

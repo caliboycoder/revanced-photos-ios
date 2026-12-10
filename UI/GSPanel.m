@@ -27,11 +27,11 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
-#define GS_BACKUP_TITLE GSL(@"Route manual and automatic backups through GoToHP")
+#define GS_BACKUP_TITLE GSL(@"Route manual and automatic backups through Pixel")
 #define GS_ACCOUNT_HELP GSL(@"Connect or refresh your account.")
 #if GS_JAILED
 #define GS_BACKUP_HELP                                                                             \
-    GSL(@"Enable Google Photos backup for automatic uploads. GoToHP controls the quality. Keep "   \
+    GSL(@"Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep "    \
         @"the app in the foreground.")
 #define GS_QUEUED_HELP GSL(@"Keep the app open while uploading. Pending uploads resume next time.")
 #define GS_AUTH_HELP                                                                               \
@@ -39,7 +39,7 @@
         @"this app, sent to Google, and hidden after saving.")
 #else
 #define GS_BACKUP_HELP                                                                             \
-    GSL(@"Enable Google Photos backup for automatic uploads. GoToHP controls the quality. Keep "   \
+    GSL(@"Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep "    \
         @"the app open until the originals are queued; the daemon then uploads while "             \
         @"authorization is available.")
 #define GS_QUEUED_HELP                                                                             \
@@ -83,7 +83,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     GSInstallNativeRouting();
     GSInstallUploadDiagnostics();
     GSInstallUnlimitedStorage();
-    self.title = self.settingsMode ? GSL(@"Pixel settings") : @"GoToHP";
+    self.title = self.settingsMode ? GSL(@"Pixel settings") : @"Pixel";
     self.jobs = @[];
     self.statusText = GSL(@"Checking the connection…");
     self.statusLanguage = GSLanguage();
@@ -390,7 +390,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     [groups addObject:@{
         @"title" : GSL(@"Library"),
         @"rows" : @[ @21, @22, @23 ],
-        @"footer" : GSL(@"Free up space lists only items GoToHP uploaded in original quality or "
+        @"footer" : GSL(@"Free up space lists only items Pixel uploaded in original quality or "
                         @"that Check with Google found. Deleted items go to Recently Deleted.")
     }];
     [groups addObject:@{
@@ -595,7 +595,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             GSL(@"Charging only"),
             GSL(@"Pause uploads"),
             GSL(@"Destination account"),
-            GSL(@"Remove account from GoToHP"),
+            GSL(@"Remove account from Pixel"),
             GSL(@"Retry failed uploads"),
             GSL(@"Clear completed history"),
             GS_BACKUP_TITLE,
@@ -691,7 +691,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                                             @"folders.");
         if (control == 21)
             cell.detailTextLabel.text =
-                GSL(@"Items with no GoToHP upload. Check them with Google or upload them.");
+                GSL(@"Items with no Pixel upload. Check them with Google or upload them.");
         if (control == 22)
             cell.detailTextLabel.text = GSL(@"Delete items from this iPhone that are safely in "
                                             @"Google Photos.");
@@ -1094,7 +1094,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                          message:[NSString
                                      stringWithFormat:
                                          GSL(@"Destination: %@\n%@\nCheck failures and retries in "
-                                             @"the GoToHP queue. No native upload fallback."),
+                                             @"the Pixel queue. No native upload fallback."),
                                          account, GS_BACKUP_HELP]
                   preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
@@ -1421,7 +1421,7 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                 return;
             }
             if (skipped)
-                NSLog(@"[GoToHP] Files: %lu items skipped (not photos or videos)",
+                NSLog(@"[Pixel] Files: %lu items skipped (not photos or videos)",
                       (unsigned long)skipped);
             self.scopedURLs = scoped;
             NSArray *selection = [files copy];
@@ -1730,10 +1730,10 @@ void GSInstallButton(UIWindow *window) {
         objc_getAssociatedObject(window, &GSLauncherKey))
         return;
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:@"GoToHP" forState:UIControlStateNormal];
+    [button setTitle:@"Pixel" forState:UIControlStateNormal];
     button.backgroundColor = UIColor.secondarySystemBackgroundColor;
     button.layer.cornerRadius = 18;
-    button.accessibilityLabel = GSL(@"Open the GoToHP upload queue");
+    button.accessibilityLabel = GSL(@"Open the Pixel upload queue");
     [button addTarget:GSLauncher.class
                   action:@selector(open:)
         forControlEvents:UIControlEventTouchUpInside];
@@ -1757,7 +1757,7 @@ void GSInstallButton(UIWindow *window) {
     return @"dev.tqmane.gunshot.upload";
 }
 - (NSString *)activityTitle {
-    return GSL(@"Upload with GoToHP");
+    return GSL(@"Upload with Pixel");
 }
 - (UIImage *)activityImage {
     return [UIImage systemImageNamed:@"icloud.and.arrow.up"];

@@ -1,8 +1,8 @@
-# GoToHP for iOS (Gunshot)
+# Pixel for iOS (Gunshot)
 
 [English](README.md) · [日本語](README.ja.md)
 
-**Gunshot (GoToHP for iOS)** is a tweak and injection library for the official iOS Google Photos app that spoofs your device as a Google Pixel, enabling original-quality unlimited cloud backups and custom upload workflows. It integrates an optimized iOS port of the Go core from [xob0t/gotohp](https://github.com/xob0t/gotohp).
+**Gunshot (Pixel for iOS)** is a tweak and injection library for the official iOS Google Photos app that spoofs your device as a Google Pixel, enabling original-quality unlimited cloud backups and custom upload workflows. It integrates an optimized iOS port of the Go core from [xob0t/gotohp](https://github.com/xob0t/gotohp).
 
 It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed** environments (Sideloading, TrollStore, and LiveContainer).
 
@@ -18,7 +18,7 @@ It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed
   - **Storage Saver**: Spoofs a Pixel 2 for unlimited uploads in Storage Saver quality.
   - **Account Storage**: Spoofs a Pixel 8 for original quality using standard account quota.
 - **Native Backup Routing**:
-  - Intercepts Google Photos' standard manual and automatic backup triggers and routes them through the GoToHP queue.
+  - Intercepts Google Photos' standard manual and automatic backup triggers and routes them through the Pixel queue.
   - Back up your library simply by using the Google Photos app normally.
 - **Automatic Account Detection**:
   - Automatically detects the signed-in Google account and acquires OAuth tokens via Google Photos' existing SSO framework.
@@ -47,15 +47,15 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | :--- | :--- | :--- |
 | Check for updates | Pixel settings > Updates | Reads the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest) of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Shows "Up to date" when there is nothing new. Copies injected into an IPA open the release page instead. Test builds also check the latest release, so they move on to it after a merge. |
 | Upload from Files | Uploads > Choose from Files | Photos and videos from the Files app, including whole folders (searched recursively). |
-| Not backed up | Settings > Library | Lists items with no GoToHP upload. **Check with Google** looks up each item's exact file fingerprint in your library without uploading anything. |
-| Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact GoToHP upload not edited since, or a Check with Google match). **Check N more with Google** confirms older GoToHP uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
+| Not backed up | Settings > Library | Lists items with no Pixel upload. **Check with Google** looks up each item's exact file fingerprint in your library without uploading anything. |
+| Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact Pixel upload not edited since, or a Check with Google match). **Check N more with Google** confirms older Pixel uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
 | Duplicate photos | Settings > Library | Finds near-identical photos taken within two minutes of each other, on the device (Vision feature prints). |
 | Problems | Settings > Queue management | Failed and retrying uploads with the reason, Retry and Remove. |
 | Upload speed in history | Upload history | Each upload shows its transfer time, speed (Mbps) and how many times it restarted. |
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
 | Hide storage offers | Settings > Appearance | Off by default. Hides the Google One low-storage and upgrade banners of Photos 8.3.0; quota itself is unchanged. Applies at the next launch. |
-| Pixel settings | Profile menu | The settings entry is named "Pixel settings". Sections: Connection status, Account, Appearance, Google Photos integration, Library, Upload settings, Queue management, Upload history, Updates, Diagnostics, Developer. |
+| Pixel settings | Profile menu | The app's own text says "Pixel" instead of "GoToHP" (for example "Upload with Pixel"); the settings entry is named "Pixel settings". Sections: Connection status, Account, Appearance, Google Photos integration, Library, Upload settings, Queue management, Upload history, Updates, Diagnostics, Developer. |
 | Developer link | Settings > Developer | GitHub [@caliboycoder](https://github.com/caliboycoder). |
 | Unlimited storage card | Settings > Appearance > Show unlimited storage | Photos 8.3.0 hid the profile-menu storage card for accounts without quota data, and OneGoogle's Google One card source dropped Photos' own storage card. With the setting on, the card is shown and labelled "Unlimited storage" (display only; Google One offer cards in the menu are hidden while it is on). |
 
@@ -68,7 +68,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | A failed config load closes the upload engine instead of leaking it. | [#75](https://github.com/tqmane/gunshot/issues/75) |
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
-| Photos uploaded with GoToHP showed as "No GoToHP upload" again once their jobs left the upload history (for example after Clear completed history), or when a re-import matched an earlier upload without a photo link. Uploads are now remembered separately from the history. | — |
+| Photos uploaded with Pixel showed as "No Pixel upload" again once their jobs left the upload history (for example after Clear completed history), or when a re-import matched an earlier upload without a photo link. Uploads are now remembered separately from the history. | — |
 | Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
 | Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
 | The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |
@@ -134,14 +134,14 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 ## 📖 How to Use
 
 1. **Launch Google Photos and Sign In**
-   - GoToHP automatically connects to your active Google account in the background. No manual token setup needed.
+   - Pixel automatically connects to your active Google account in the background. No manual token setup needed.
 2. **Review Upload Settings**
    - Tap your **Profile icon → Pixel settings**.
    - Choose your desired upload quality (Original / Storage Saver / Account Storage).
 3. **Upload Photos & Videos**
    - **Automatic Native Backup**:
-     - Turn on **Route manual and automatic backups through GoToHP** in settings (ensure Google Photos' built-in backup is also enabled).
-     - Photos will automatically route through GoToHP's Pixel-spoofed queue. See [Native Backup Routing](docs/native-routing.md).
+     - Turn on **Route manual and automatic backups through Pixel** in settings (ensure Google Photos' built-in backup is also enabled).
+     - Photos will automatically route through Pixel's Pixel-spoofed queue. See [Native Backup Routing](docs/native-routing.md).
    - **Manual Upload**:
      - Tap **Uploads → Choose photos and videos** (up to 100 items per selection).
      - Or choose **Choose album** to queue entire albums at once (see [Bulk Import Guide](docs/bulk-import.md)).

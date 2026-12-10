@@ -1,8 +1,8 @@
-# GoToHP 設定のタップと表示経路
+# Pixel 設定のタップと表示経路
 
 > 解析・診断の記録です。現在の手順は[ドキュメント索引](../README.md)を参照してください。日付・版ごとの観測や過去の実装を含みます。
 
-Google Photos 7.92.0 で「GoToHP の設定」の行は表示されるが、タップしても開かない実機報告への修正。
+Google Photos 7.92.0 で「Pixel の設定」の行は表示されるが、タップしても開かない実機報告への修正。
 
 ## 解析した経路
 
@@ -15,10 +15,10 @@ Google Photos 7.92.0 で「GoToHP の設定」の行は表示されるが、タ�
 ## 修正
 
 1. 自作の `OGLAccountMenuCustomItem` に関連オブジェクトでマーカーを付ける。
-2. native UI event handler の dismiss 前に、その session の data source から item を取得する。マーカーのある項目だけを GoToHP の表示処理へ渡す。
+2. native UI event handler の dismiss 前に、その session の data source から item を取得する。マーカーのある項目だけを Pixel の表示処理へ渡す。
 3. 既存項目・対応しない型・解決できない data source は元実装へ渡す。全画面の row 番号や表示文字列だけで識別しない。
 4. delegate は fallback として保持する。controller が wrapper / nil でも、foreground の key window の表示中 controller を解決する。
-5. UIKit は main queue で処理し、進行中の画面遷移の完了を待つ。既存の GoToHP 画面がある場合には重ねて開かない。
+5. UIKit は main queue で処理し、進行中の画面遷移の完了を待つ。既存の Pixel 画面がある場合には重ねて開かない。
 
 ## UI
 
@@ -31,6 +31,6 @@ Google Photos 7.92.0 で「GoToHP の設定」の行は表示されるが、タ�
 
 ## 検証
 
-`tests/account_menu.m` は UIKit の最小 shim と実際の hook 実装を使い、対応バージョンの判定、行数、元の項目の保持、dismiss 前の GoToHP タップ、delegate fallback、二重インストール、data source 未解決を検証する。実際の iPhone の表示・アニメーション・タップは実機確認が必要。
+`tests/account_menu.m` は UIKit の最小 shim と実際の hook 実装を使い、対応バージョンの判定、行数、元の項目の保持、dismiss 前の Pixel タップ、delegate fallback、二重インストール、data source 未解決を検証する。実際の iPhone の表示・アニメーション・タップは実機確認が必要。
 
 当時の UIKit smoke テストでは、detached controller、既にモーダルがある root、連続タップ、nil の表示元、設定画面の描画を検証した。このテストと専用 CI ジョブは削除済み。現在の表示・アニメーション・タップの確認は[実機確認手順](../device-validation.md)を参照。

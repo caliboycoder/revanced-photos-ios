@@ -22,14 +22,14 @@ PHSAccountManagerImpl.viewingAccount.accountID と比較します。
 ## 処理
 
 1. Google Photos の手動・自動スケジューラーが PHAsset のアップロード要求を作成。
-2. 連携が有効なら、送信先と現在のアカウントを照合し、PhotoKit の原本を GoToHP
+2. 連携が有効なら、送信先と現在のアカウントを照合し、PhotoKit の原本を Pixel
    の永続キューへ取り込む。元の start はここでは実行しない。
 3. Go のジョブが実際に completed となり、mediaKey が存在するまで待機。
 4. 元の start を再開し、Google の既存 fingerprint 確認でサーバーの実データを
    照合する。ネイティブの成功結果・PhotosMCMediaItem は捏造しない。
 5. native の startFetcher / startCNDEUpload / Scotty、または background の
    beginUploadMediaRequestWithFingerprint: へ進んだ場合は失敗として
-   止める。GoToHP の失敗を純正アップロードへ自動フォールバックしない。
+   止める。Pixel の失敗を純正アップロードへ自動フォールバックしない。
 
 background の照合成功は finishUpload、早期エラーは 7.20.2 の
 handleErrorWithCode:／7.92.0 の handleError: で終了するため、各経路で再照合状態を
@@ -44,9 +44,9 @@ Go 側の成功と純正側の再照合成功は診断で別々に数えます�
 
 ## 使い方
 
-- GoToHP の「画質」を「オリジナル画質」にする。
-- 「手動・自動バックアップを GoToHP へ送る」を有効にする。
-- 有効化後の純正バックアップ操作では GoToHP 画面・確認ダイアログを開かず、保存済みの送信先と画質で処理する。
+- Pixel の「画質」を「オリジナル画質」にする。
+- 「手動・自動バックアップを Pixel へ送る」を有効にする。
+- 有効化後の純正バックアップ操作では Pixel 画面・確認ダイアログを開かず、保存済みの送信先と画質で処理する。
 - 自動バックアップには Google Photos 本体のバックアップもオンにする。
 - この変更は有効化後に開始した要求が対象。既に送信中の純正要求を取り消す
   ものではないので、切替後にアプリを起動し直して検証する。
@@ -82,12 +82,12 @@ reconcileFailed / nativePayloadBlocked / accountMismatch / failed / unsupported
 送信 profile の違いではありません。[表示と同期の解析](original-quality-display.md)
 に upstream 2 実装・enum・iOS の表示判定を記録しています。
 
-旧 backupLocalAssets: フックは GoToHP 画面へ直接移譲して共通要求を迂回し、
+旧 backupLocalAssets: フックは Pixel 画面へ直接移譲して共通要求を迂回し、
 診断 4 の events / backupRouting 件数が空になっていました。両方式で共通要求
-フックが利用できる場合は純正 UI の要求作成を通し、その要求で GoToHP へ移譲します。
+フックが利用できる場合は純正 UI の要求作成を通し、その要求で Pixel へ移譲します。
 これにより純正の delegate と完了時の fingerprint 再照合が維持されます。
 
-GoToHP 単独のアップロードを含め、永続化された完了 revision を前景で監視し、
+Pixel 単独のアップロードを含め、永続化された完了 revision を前景で監視し、
 現在のアカウントの既存 PHSUserItemsSynchronizer.fetchData に差分同期を要求します。
 設定画面を閉じても動作します。アプリがまだ同期オブジェクトを公開していない場合は
 次の純正 fetchData / fetchDataSoft まで保留します。要求の成功とサーバーからの反映は
@@ -96,16 +96,16 @@ GoToHP 単独のアップロードを含め、永続化された完了 revision 
 ## 画面なしの手動操作
 
 旧互換経路（共通要求フックが使えない場合の手動 UI）も、
-GoToHP 画面を生成する処理を廃止しました。PhotoKit の原本を書き出し、保存済みの
+Pixel 画面を生成する処理を廃止しました。PhotoKit の原本を書き出し、保存済みの
 アカウント・画質で永続キューへ直接追加します。ファイル処理は専用の直列キューで
 行い、画面を塞ぎません。通常の共通要求では純正の進捗・完了経路を維持します。
 
 アカウント不一致、未対応/ロック済み写真、書出し失敗は純正送信に切り替えません。
-取込前の失敗は GoToHP 設定画面の状態と診断 manualRouting.lastError に表示し、
+取込前の失敗は Pixel 設定画面の状態と診断 manualRouting.lastError に表示し、
 取込後のアップロード結果は永続キューの履歴で確認します。診断の actions / queued /
 failed は互換経路の累計で、個人情報や原本の内容を含みません。
 
-連携を有効にする時の送信先確認と、ユーザーが自分で開く GoToHP 設定・アップロード
+連携を有効にする時の送信先確認と、ユーザーが自分で開く Pixel 設定・アップロード
 画面は維持します。毎回の純正バックアップ操作から画面を開く処理はありません。
 
 ネイティブ fixture は UI を経由しない自動要求も同じ start で検証し、
@@ -127,7 +127,7 @@ rootless/rootful にも `GSBackupRequests` と `GSPhotosIntegration` を組み�
 制限は設けず、7.20.2 の数値 errorCode と 7.92.0 の NSError completion を
 クラス・selector・ABI で自動選択します。[両 IPA の監査](google-photos-7.20.2.md)。
 
-- 共通要求フックがある場合、手動 UI は純正スケジューラーを通し、GoToHP の
+- 共通要求フックがある場合、手動 UI は純正スケジューラーを通し、Pixel の
   設定画面を生成しません。自動スケジューラーも同じ start で移譲します。
 - jailbreak の PhotoKit 取込は daemon の online / Wi-Fi / charging / paused を
   読み、前景で条件を満たしてから実行します。原本書出し後もアカウントを再照合します。
@@ -135,7 +135,7 @@ rootless/rootful にも `GSBackupRequests` と `GSPhotosIntegration` を組み�
 - native request がバックグラウンド移行でキャンセルされても、取り込み済みの
   daemon ジョブは維持します。前景でのキャンセルは Go ジョブにも伝えます。
 - 共通の `GSUploadMonitor` は前景で約 3 秒ごとに永続 completionRevision を
-  監視します。単独の GoToHP アップロードも対象です。新しい完了を検知すると
+  監視します。単独の Pixel アップロードも対象です。新しい完了を検知すると
   現在のアカウントの純正 fetchData を要求します（約 1 秒の集約待ち）。
 - 設定画面を開かず起動直後から監視し、背景での完了も前景復帰で読み直します。
   オフライン・IPC 失敗・別アカウントの古い応答で revision を消費しません。
@@ -144,7 +144,7 @@ rootless/rootful にも `GSBackupRequests` と `GSPhotosIntegration` を組み�
   uploadSummary.conditions は状態の bool 値だけで、アカウントや token は含みません。
 
 純正の fingerprint 再照合と fetchData が実際のバックアップ表示を更新します。
-GoToHP の completed だけで純正の成功フラグを書き換えません。ネットワークや
+Pixel の completed だけで純正の成功フラグを書き換えません。ネットワークや
 サーバー反映に時間がかかる場合があり、実端末での表示更新時間は別途確認が必要です。
 
 ## 診断 8：両版のキュー追加前失敗（ID 型の混同）

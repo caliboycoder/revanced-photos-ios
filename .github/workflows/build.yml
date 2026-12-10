@@ -137,7 +137,7 @@ jobs:
             echo "GunshotJailed.dylib SHA-256: $(sha256sum GunshotJailed.dylib | cut -d' ' -f1)"
           } > notes.md
           gh release create "$TAG" GunshotJailed.dylib release-meta.json ThirdPartyNotices.txt \
-            --repo "$GH_REPO" --target "$GITHUB_SHA" --title "GoToHP $TAG" --notes-file notes.md --latest
+            --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Pixel $TAG" --notes-file notes.md --latest
   # Manual test build: a pre-release that is never "latest". Its dylib checks only this
   # tag for updates. GunshotJailed-INSTALL-FIRST.dylib is the same code marked one hour
   # older, to try Check for updates end to end.

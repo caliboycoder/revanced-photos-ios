@@ -1,13 +1,13 @@
 name: Bug report
-description: Report a Gunshot problem with a required GoToHP log or Apple diagnostic file.
+description: Report a Gunshot problem with a required Pixel log or Apple diagnostic file.
 title: "[Bug]: "
 body:
   - type: markdown
     attributes:
       value: |
-        Please describe the problem in English and attach **at least one GoToHP log or Apple `.ips` diagnostic file** from the affected session.
+        Please describe the problem in English and attach **at least one Pixel log or Apple `.ips` diagnostic file** from the affected session.
 
-        **GoToHP logs:** In Google Photos, open **Pixel settings → Diagnostics**, enable **Upload diagnostics**, reproduce the problem, then choose **Export diagnostics**. Attach the exported JSON file.
+        **Pixel logs:** In Google Photos, open **Pixel settings → Diagnostics**, enable **Upload diagnostics**, reproduce the problem, then choose **Export diagnostics**. Attach the exported JSON file.
 
         **Apple diagnostics:** If the app crashes or you cannot open Pixel settings, open **iOS Settings → Privacy & Security (Privacy on older iOS versions) → Analytics & Improvements → Analytics Data**. Share the relevant `GooglePhotos` or `gotohpd` `.ips` report, or the matching `JetsamEvent` report. **Put the original `.ips` file in a ZIP archive before attaching it**, because GitHub does not accept `.ips` uploads directly.
 
@@ -116,7 +116,7 @@ body:
     id: diagnostics
     attributes:
       label: Required diagnostic attachment
-      description: "Attach at least one GoToHP diagnostic JSON/log/text file, or a ZIP containing the relevant original Apple .ips report. A filename, screenshot, or description alone is insufficient."
+      description: "Attach at least one Pixel diagnostic JSON/log/text file, or a ZIP containing the relevant original Apple .ips report. A filename, screenshot, or description alone is insufficient."
     validations:
       required: true
       accept: ".json,.log,.txt,.zip"
@@ -126,7 +126,7 @@ body:
     attributes:
       label: Diagnostic confirmation
       options:
-        - label: I attached a GoToHP log or a ZIP containing an Apple .ips diagnostic report from the affected session.
+        - label: I attached a Pixel log or a ZIP containing an Apple .ips diagnostic report from the affected session.
           required: true
 
   - type: textarea

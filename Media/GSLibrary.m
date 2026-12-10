@@ -379,12 +379,12 @@ NSString *GSLibraryStatusText(GSLibraryStatus status) {
     case GSLibraryStatusFailed:
         return GSL(@"Upload failed");
     case GSLibraryStatusUploaded:
-        return GSL(@"Uploaded by GoToHP");
+        return GSL(@"Uploaded by Pixel");
     case GSLibraryStatusVerified:
         return GSL(@"In Google Photos (checked)");
     case GSLibraryStatusMissing:
         return GSL(@"Not found in Google Photos");
     default:
-        return GSL(@"No GoToHP upload");
+        return GSL(@"No Pixel upload");
     }
 }

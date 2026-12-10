@@ -287,7 +287,7 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
             errorWithDomain:@"Gunshot"
                        code:1
                    userInfo:@{
-                       NSLocalizedDescriptionKey : GSL(@"GoToHP request failed. Check the account, "
+                       NSLocalizedDescriptionKey : GSL(@"Pixel request failed. Check the account, "
                                                        @"storage and queue in this app.")
                    }];
     return result;
