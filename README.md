@@ -6,6 +6,9 @@
 
 It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed** environments (Sideloading, TrollStore, and LiveContainer).
 
+> [!NOTE]
+> **This fork** ([caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios)) is built and tested for **LiveContainer**. Its [releases](https://github.com/caliboycoder/revanced-photos-ios/releases) contain `GunshotJailed.dylib` only, and the dylib updates itself from GoToHP Settings > Updates > **Check for updates**. The jailbreak packages below come from the upstream project, [tqmane/gunshot](https://github.com/tqmane/gunshot).
+
 ---
 
 ## 🌟 Key Features
@@ -36,13 +39,13 @@ It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed
 
 ## 🆕 What's New in This Fork
 
-Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases: [caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios/releases).
+Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download: [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest) (`GunshotJailed.dylib`).
 
 ### New features
 
 | Feature | Where | Notes |
 | :--- | :--- | :--- |
-| Check for updates | GoToHP Settings > Updates | Reads the latest release of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Copies injected into an IPA open the release page instead. |
+| Check for updates | GoToHP Settings > Updates | Reads the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest) of this fork, verifies size and SHA-256, and replaces `GunshotJailed.dylib` in LiveContainer's Tweaks folder. Close and reopen Google Photos to apply. Shows "Up to date" when there is nothing new. Copies injected into an IPA open the release page instead. Test builds also check the latest release, so they move on to it after a merge. |
 | Upload from Files | Uploads > Choose from Files | Photos and videos from the Files app, including whole folders (searched recursively). |
 | Not backed up | Settings > Library | Lists items with no GoToHP upload. **Check with Google** looks up each item's exact file fingerprint in your library without uploading anything. |
 | Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact GoToHP upload not edited since, or a Check with Google match). **Check N more with Google** confirms older GoToHP uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
@@ -52,6 +55,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases:
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
 | Hide storage offers | Settings > Appearance | Off by default. Hides the Google One low-storage and upgrade banners of Photos 8.3.0; quota itself is unchanged. Applies at the next launch. |
+| Developer link | Settings > Developer | GitHub [@caliboycoder](https://github.com/caliboycoder). |
 
 ### Bug fixes
 
@@ -62,7 +66,9 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases:
 | A failed config load closes the upload engine instead of leaking it. | [#75](https://github.com/tqmane/gunshot/issues/75) |
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
-| Check for updates shows "Up to date" and errors as pop-ups. | — |
+| Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
+| Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
+| The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |
 
 ---
 
@@ -87,9 +93,8 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Releases:
 | **Jailbreak (Rootless)** | `gotohp-tweak-rootless.deb` | Uploads via background daemon (`gotohpd`). Continues uploading even when the app is closed. |
 | **Jailbreak (Rootful)** | `gotohp-tweak-rootful.deb` | Uploads via background daemon (`gotohpd`). Continues uploading even when the app is closed. |
 | **Sideload / TrollStore / LiveContainer** | `gotohp-tweak-jailed.deb`<br>`GunshotJailed.dylib` | Runs embedded inside the Google Photos app. Active when the app is in the foreground. |
-
 > [!TIP]
-> Download ready-to-use packages from [Releases](https://github.com/tqmane/gunshot/releases) or the latest artifacts on [GitHub Actions](https://github.com/tqmane/gunshot/actions).
+> This fork publishes `GunshotJailed.dylib` in its [Releases](https://github.com/caliboycoder/revanced-photos-ios/releases) ([GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) builds). The `.deb` packages are published by [upstream](https://github.com/tqmane/gunshot/releases).
 
 ---
 
@@ -105,8 +110,11 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
   3. Start the installation to your device.
 - **Using TrollStore or Manual Injection**:
   - Inject `gotohp-tweak-jailed.deb` into your decrypted IPA (using tools like Azule or Sideloadly Export) and install via TrollStore.
-- **Using LiveContainer**:
-  - Import `GunshotJailed.dylib` into the LiveContainer tweaks folder for Google Photos.
+- **Using LiveContainer** (what this fork is tested with):
+  1. Download `GunshotJailed.dylib` from the [latest release](https://github.com/caliboycoder/revanced-photos-ios/releases/latest).
+  2. Put it in the LiveContainer Tweaks folder used by Google Photos (keep the name `GunshotJailed.dylib`), with no other Gunshot dylib enabled.
+  3. Open Google Photos from LiveContainer. Later versions install from **GoToHP Settings > Updates > Check for updates**; close and reopen the app to apply.
+  - Photo access is granted to LiveContainer itself (iOS Settings > LiveContainer > Photos).
 
 > [!IMPORTANT]
 > **Inject and enable Gunshot BEFORE signing into your Google account.**
@@ -167,7 +175,7 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 
 ## 💬 Community
 
-Join our [Discord community](https://discord.gg/zJBrCaf6dz) for support, updates, and discussion.
+Report problems with this fork on [GitHub Issues](https://github.com/caliboycoder/revanced-photos-ios/issues).
 
 ---
 
@@ -179,6 +187,6 @@ This is an unofficial open-source project and is not affiliated with, authorized
 
 ## 📄 License
 
-- **Gunshot**: [GNU General Public License v3.0 or later](LICENSE) (C) 2026 tqmane
+- **Gunshot**: [GNU General Public License v3.0 or later](LICENSE) (C) 2026 tqmane; changes in this fork (C) 2026 caliboycoder, under the same license
 - **Bundled gotohp Core**: [MIT License](GotohpCore/upstream/LICENSE) (C) 2024 xob0t
 - Other third-party dependencies retain their respective licenses (see `ThirdPartyNotices.txt` in release archives).

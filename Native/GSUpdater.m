@@ -203,6 +203,11 @@ static NSURLSession *GSUpdaterSession(GSUpdaterTask *task) {
     return [NSURLSession sessionWithConfiguration:configuration delegate:task delegateQueue:queue];
 }
 #pragma mark - Check
+static NSURL *GSLatestMetaURL(void) {
+    return [NSURL URLWithString:[NSString stringWithFormat:@"https://github.com/%@/releases/latest/"
+                                                           @"download/release-meta.json",
+                                                           GSRepository]];
+}
 static NSURL *GSMetaURL(void) {
     NSString *tag = GSPinnedTag();
     NSString *path =
@@ -261,7 +266,8 @@ static NSDictionary *GSParseMeta(NSData *data) {
         @"checked" : @(NSDate.date.timeIntervalSince1970)
     };
 }
-void GSUpdaterCheck(void (^completion)(NSDictionary *, NSError *)) {
+// Fetches and validates one release-meta.json. Completion runs on a background queue.
+static void GSFetchMeta(NSURL *url, void (^completion)(NSDictionary *, NSError *)) {
     GSUpdaterTask *task = [GSUpdaterTask new];
     task.limit = GSMaxMetaBytes;
     task.data = [NSMutableData data];
@@ -269,6 +275,13 @@ void GSUpdaterCheck(void (^completion)(NSDictionary *, NSError *)) {
         NSDictionary *release = error ? nil : GSParseMeta(finished.data);
         if (!error && !release)
             error = GSUpdateError(GSL(@"The release information is invalid."));
+        completion(release, error);
+    };
+    NSURLSession *session = GSUpdaterSession(task);
+    [[session dataTaskWithURL:url] resume];
+}
+void GSUpdaterCheck(void (^completion)(NSDictionary *, NSError *)) {
+    void (^finish)(NSDictionary *, NSError *) = ^(NSDictionary *release, NSError *error) {
         if (release) {
             [NSUserDefaults.standardUserDefaults setObject:release forKey:GSLastResultKey];
             [NSUserDefaults.standardUserDefaults setDouble:NSDate.date.timeIntervalSince1970
@@ -278,8 +291,23 @@ void GSUpdaterCheck(void (^completion)(NSDictionary *, NSError *)) {
             completion(release, error);
         });
     };
-    NSURLSession *session = GSUpdaterSession(task);
-    [[session dataTaskWithURL:GSMetaURL()] resume];
+    if (!GSPinnedTag().length) {
+        GSFetchMeta(GSMetaURL(), finish);
+        return;
+    }
+    // A test build reads its own pre-release and also the latest release, and
+    // takes the newer one, so it moves on to the main release after a merge.
+    GSFetchMeta(GSMetaURL(), ^(NSDictionary *pinned, NSError *pinnedError) {
+        GSFetchMeta(GSLatestMetaURL(), ^(NSDictionary *latest, NSError *latestError) {
+            if (pinned && latest)
+                finish([latest[@"commitTime"] longLongValue] > [pinned[@"commitTime"] longLongValue]
+                           ? latest
+                           : pinned,
+                       nil);
+            else
+                finish(pinned ?: latest, pinned || latest ? nil : pinnedError);
+        });
+    });
 }
 NSDictionary *GSUpdaterLastResult(void) {
     NSDictionary *last = [NSUserDefaults.standardUserDefaults dictionaryForKey:GSLastResultKey];
