@@ -5,22 +5,26 @@
 // Library tools opened from Pixel settings. Each controller is pushed onto the
 // settings navigation controller.
 
+// Base for the library screens: inset grouped, and section header / footer text
+// wraps onto as many lines as it needs instead of being cut off.
+@interface GSLibraryTableController : UITableViewController
+@end
 // Photos and videos with no GoToHP upload and no verified copy; can upload them or
 // check them with Google (exact file match).
-@interface GSNotBackedUpController : UITableViewController
+@interface GSNotBackedUpController : GSLibraryTableController
 @end
 
 // Photos and videos proven to be in Google Photos at full quality, offered for
 // deletion from this iPhone.
-@interface GSFreeUpSpaceController : UITableViewController
+@interface GSFreeUpSpaceController : GSLibraryTableController
 @end
 
 // Duplicate and near-duplicate photos taken close together, found on the device.
-@interface GSDuplicatesController : UITableViewController
+@interface GSDuplicatesController : GSLibraryTableController
 @end
 
 // Uploads that failed or keep retrying, with the reason and Retry / Remove.
-@interface GSProblemsController : UITableViewController
+@interface GSProblemsController : GSLibraryTableController
 @end
 
 // Camera, file and video details of one photo, video or file.

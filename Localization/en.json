@@ -292,5 +292,9 @@
   "Check %lu more with Google": "Check %lu more with Google",
   "Pixel uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "Pixel uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.",
   "Restarted %ld times (app left or network lost)": "Restarted %ld times (app left or network lost)",
-  "Up to date": "Up to date"
+  "Up to date": "Up to date",
+  "%lu items left · %@ to upload": "%lu items left · %@ to upload",
+  "Estimating time left…": "Estimating time left…",
+  "About %@ remaining at %@": "About %@ remaining at %@",
+  "Uploads are paused.": "Uploads are paused."
 }

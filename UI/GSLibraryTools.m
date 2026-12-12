@@ -162,6 +162,63 @@ static void GSKeepAwake(BOOL awake) {
     UIApplication.sharedApplication.idleTimerDisabled = holders > 0;
 }
 
+#pragma mark - Wrapping section text
+@implementation GSLibraryTableController
+- (instancetype)init {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        self.tableView.sectionHeaderHeight = UITableViewAutomaticDimension;
+        self.tableView.estimatedSectionHeaderHeight = 32;
+        self.tableView.sectionFooterHeight = UITableViewAutomaticDimension;
+        self.tableView.estimatedSectionFooterHeight = 32;
+    }
+    return self;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return nil;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return nil;
+}
+// A header/footer view whose label is pinned to the cell margins and wraps.
+static UIView *GSSectionText(UITableView *tableView, NSString *text, BOOL header) {
+    if (!text.length)
+        return nil;
+    NSString *identifier = header ? @"gs-header" : @"gs-footer";
+    UITableViewHeaderFooterView *view =
+        [tableView dequeueReusableHeaderFooterViewWithIdentifier:identifier];
+    UILabel *label = (UILabel *)[view.contentView viewWithTag:4242];
+    if (!view) {
+        view = [[UITableViewHeaderFooterView alloc] initWithReuseIdentifier:identifier];
+        label = [UILabel new];
+        label.tag = 4242;
+        label.numberOfLines = 0;
+        label.adjustsFontForContentSizeCategory = YES;
+        label.translatesAutoresizingMaskIntoConstraints = NO;
+        [view.contentView addSubview:label];
+        UILayoutGuide *margins = view.contentView.layoutMarginsGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [label.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [label.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+            [label.topAnchor constraintEqualToAnchor:view.contentView.topAnchor
+                                            constant:header ? 12 : 6],
+            [label.bottomAnchor constraintEqualToAnchor:view.contentView.bottomAnchor
+                                               constant:header ? -6 : -12]
+        ]];
+    }
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.textColor = UIColor.secondaryLabelColor;
+    label.text = text;
+    return view;
+}
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    return GSSectionText(tableView, [self tableView:tableView titleForHeaderInSection:section],
+                         YES);
+}
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    return GSSectionText(tableView, [self tableView:tableView titleForFooterInSection:section], NO);
+}
+@end
+
 #pragma mark - Not backed up / Check with Google
 
 @interface GSNotBackedUpController ()

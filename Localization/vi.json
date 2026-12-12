@@ -292,5 +292,9 @@
   "Check %lu more with Google": "Kiểm tra thêm %lu mục với Google",
   "Pixel uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "Pixel đã tải các mục này lên trước đó, hoặc chúng đã thay đổi sau khi tải lên. Mỗi mục trên iPhone này được đọc và tra cứu theo dấu vân tay chính xác; không có gì được tải lên. Các mục khớp sẽ được thêm vào danh sách này.",
   "Restarted %ld times (app left or network lost)": "Đã bắt đầu lại %ld lần (rời ứng dụng hoặc mất mạng)",
-  "Up to date": "Đã cập nhật"
+  "Up to date": "Đã cập nhật",
+  "%lu items left · %@ to upload": "Còn %lu mục · còn %@ cần tải lên",
+  "Estimating time left…": "Đang ước tính thời gian còn lại…",
+  "About %@ remaining at %@": "Còn khoảng %@ với tốc độ %@",
+  "Uploads are paused.": "Đã tạm dừng tải lên."
 }
