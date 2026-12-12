@@ -179,43 +179,31 @@ static void GSKeepAwake(BOOL awake) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return nil;
 }
-// A header/footer view whose label is pinned to the cell margins and wraps.
-static UIView *GSSectionText(UITableView *tableView, NSString *text, BOOL header) {
-    if (!text.length)
-        return nil;
-    NSString *identifier = header ? @"gs-header" : @"gs-footer";
-    UITableViewHeaderFooterView *view =
-        [tableView dequeueReusableHeaderFooterViewWithIdentifier:identifier];
-    UILabel *label = (UILabel *)[view.contentView viewWithTag:4242];
-    if (!view) {
-        view = [[UITableViewHeaderFooterView alloc] initWithReuseIdentifier:identifier];
-        label = [UILabel new];
-        label.tag = 4242;
-        label.numberOfLines = 0;
-        label.adjustsFontForContentSizeCategory = YES;
-        label.translatesAutoresizingMaskIntoConstraints = NO;
-        [view.contentView addSubview:label];
-        UILayoutGuide *margins = view.contentView.layoutMarginsGuide;
-        [NSLayoutConstraint activateConstraints:@[
-            [label.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
-            [label.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
-            [label.topAnchor constraintEqualToAnchor:view.contentView.topAnchor
-                                            constant:header ? 12 : 6],
-            [label.bottomAnchor constraintEqualToAnchor:view.contentView.bottomAnchor
-                                               constant:header ? -6 : -12]
-        ]];
+// Inset grouped section text already wraps. UIKit fills the header/footer view with
+// the title itself; a second, custom label drew the text twice. Only make sure the
+// system label has no line limit.
+static void GSWrapSectionText(UIView *view) {
+    if (![view isKindOfClass:UITableViewHeaderFooterView.class])
+        return;
+    UITableViewHeaderFooterView *section = (UITableViewHeaderFooterView *)view;
+    if ([section.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
+        UIListContentConfiguration *content =
+            [(UIListContentConfiguration *)section.contentConfiguration copy];
+        if (content.textProperties.numberOfLines != 0) {
+            content.textProperties.numberOfLines = 0;
+            section.contentConfiguration = content;
+        }
     }
-    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    label.textColor = UIColor.secondaryLabelColor;
-    label.text = text;
-    return view;
 }
-- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    return GSSectionText(tableView, [self tableView:tableView titleForHeaderInSection:section],
-                         YES);
+- (void)tableView:(UITableView *)tableView
+    willDisplayHeaderView:(UIView *)view
+               forSection:(NSInteger)section {
+    GSWrapSectionText(view);
 }
-- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
-    return GSSectionText(tableView, [self tableView:tableView titleForFooterInSection:section], NO);
+- (void)tableView:(UITableView *)tableView
+    willDisplayFooterView:(UIView *)view
+               forSection:(NSInteger)section {
+    GSWrapSectionText(view);
 }
 @end
 
