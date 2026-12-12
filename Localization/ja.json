@@ -292,5 +292,9 @@
   "Check %lu more with Google": "さらに %lu 件を Google で確認",
   "Pixel uploaded these earlier, or they changed after the upload. Each item on this iPhone is read and looked up by its exact fingerprint; nothing is uploaded. Matches are added to this list.": "Pixel が以前アップロードした項目、またはアップロード後に変更された項目です。この iPhone 上の各項目を読み取り、正確なフィンガープリントで照合します。何もアップロードされません。一致した項目はこのリストに追加されます。",
   "Restarted %ld times (app left or network lost)": "%ld 回やり直し（アプリを離れたかネットワークが切断）",
-  "Up to date": "最新です"
+  "Up to date": "最新です",
+  "%lu items left · %@ to upload": "残り %lu 件 · アップロード残り %@",
+  "Estimating time left…": "残り時間を計算中…",
+  "About %@ remaining at %@": "残り約 %@（%@）",
+  "Uploads are paused.": "アップロードは一時停止中です。"
 }

@@ -20,6 +20,7 @@
 #import "../Native/GSUploadMonitor.h"
 #import "../Native/GSPromoFilter.h"
 #import "GSLibraryTools.h"
+#import "../Media/GSQueueEstimate.h"
 #if GS_JAILED
 #import "../Native/GSUpdater.h"
 #endif
@@ -575,7 +576,15 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     if (path.section == 0) {
         cell.textLabel.text = [self.accounts[@"selected"] length] ? self.accounts[@"selected"]
                                                                   : GSL(@"Google Photos account");
-        cell.detailTextLabel.text = GSLocalizedStatus(self.statusText, self.statusLanguage);
+        NSString *status = GSLocalizedStatus(self.statusText, self.statusLanguage);
+        // Time left for the queue, measured from recent uploads.
+        NSString *estimate =
+            GSQueueEstimateText(GSQueueEstimate(self.jobs, NSDate.date.timeIntervalSince1970,
+                                                [self.options[@"concurrent"] integerValue]));
+        if (estimate && [self.options[@"paused"] boolValue])
+            estimate = [estimate stringByAppendingFormat:@"\n%@", GSL(@"Uploads are paused.")];
+        cell.detailTextLabel.text =
+            estimate ? [NSString stringWithFormat:@"%@\n%@", status ?: @"", estimate] : status;
         cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle"];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         if (self.busy) {

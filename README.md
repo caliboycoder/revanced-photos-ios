@@ -51,6 +51,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Free up space | Settings > Library | Lists only items with proof of a full-quality copy (an exact Pixel upload not edited since, or a Check with Google match). **Check N more with Google** confirms older Pixel uploads. Favorites are kept by default; deletion goes through the iOS prompt to Recently Deleted. |
 | Duplicate photos | Settings > Library | Finds near-identical photos taken within two minutes of each other, on the device (Vision feature prints). |
 | Problems | Settings > Queue management | Failed and retrying uploads with the reason, Retry and Remove. |
+| Time left for uploads | Status row (Uploads and Pixel settings) | Items and data still to upload, and "About … remaining at … Mbps", measured from the last 30 minutes of uploads (including preparing and committing each item). |
 | Upload speed in history | Upload history | Each upload shows its transfer time, speed (Mbps) and how many times it restarted. |
 | Photo details | Share sheet | Camera, lens, exposure, colour, location, codec and bit-rate details of a photo, video or file. |
 | Keep uploading in the background | Settings > Upload settings (jailed) | Off by default. Keeps uploading for as long as iOS or LiveContainer's multitasking window keeps the app running. |
@@ -69,6 +70,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
 | Photos uploaded with Pixel showed as "No Pixel upload" again once their jobs left the upload history (for example after Clear completed history), or when a re-import matched an earlier upload without a photo link. Uploads are now remembered separately from the history. | — |
+| Long text at the top and bottom of Not backed up, Free up space, Duplicate photos and Problems was cut off; it now wraps. | — |
 | Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
 | Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
 | The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |

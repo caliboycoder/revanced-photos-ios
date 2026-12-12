@@ -162,6 +162,51 @@ static void GSKeepAwake(BOOL awake) {
     UIApplication.sharedApplication.idleTimerDisabled = holders > 0;
 }
 
+#pragma mark - Wrapping section text
+@implementation GSLibraryTableController
+- (instancetype)init {
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        self.tableView.sectionHeaderHeight = UITableViewAutomaticDimension;
+        self.tableView.estimatedSectionHeaderHeight = 32;
+        self.tableView.sectionFooterHeight = UITableViewAutomaticDimension;
+        self.tableView.estimatedSectionFooterHeight = 32;
+    }
+    return self;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return nil;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return nil;
+}
+// Inset grouped section text already wraps. UIKit fills the header/footer view with
+// the title itself; a second, custom label drew the text twice. Only make sure the
+// system label has no line limit.
+static void GSWrapSectionText(UIView *view) {
+    if (![view isKindOfClass:UITableViewHeaderFooterView.class])
+        return;
+    UITableViewHeaderFooterView *section = (UITableViewHeaderFooterView *)view;
+    if ([section.contentConfiguration isKindOfClass:UIListContentConfiguration.class]) {
+        UIListContentConfiguration *content =
+            [(UIListContentConfiguration *)section.contentConfiguration copy];
+        if (content.textProperties.numberOfLines != 0) {
+            content.textProperties.numberOfLines = 0;
+            section.contentConfiguration = content;
+        }
+    }
+}
+- (void)tableView:(UITableView *)tableView
+    willDisplayHeaderView:(UIView *)view
+               forSection:(NSInteger)section {
+    GSWrapSectionText(view);
+}
+- (void)tableView:(UITableView *)tableView
+    willDisplayFooterView:(UIView *)view
+               forSection:(NSInteger)section {
+    GSWrapSectionText(view);
+}
+@end
+
 #pragma mark - Not backed up / Check with Google
 
 @interface GSNotBackedUpController ()

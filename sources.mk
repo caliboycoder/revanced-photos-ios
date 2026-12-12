@@ -20,4 +20,5 @@ GUNSHOT_HOST_FILES = \
 	Native/GSUnlimitedStorage.m \
 	Native/GSPromoFilter.m \
 	Media/GSLibrary.m \
+	Media/GSQueueEstimate.m \
 	UI/GSLibraryTools.m
