@@ -296,5 +296,18 @@
   "%lu items left · %@ to upload": "剩余 %lu 项 · 待上传 %@",
   "Estimating time left…": "正在估算剩余时间…",
   "About %@ remaining at %@": "约剩 %@（%@）",
-  "Uploads are paused.": "上传已暂停。"
+  "Uploads are paused.": "上传已暂停。",
+  "Not uploaded by Pixel": "非 Pixel 上传",
+  "%lu photos and videos are in Google Photos but were not uploaded by Pixel.": "%lu 张照片和视频在 Google 相册中，但不是通过 Pixel 上传的。",
+  "Deselect all": "取消全选",
+  "Select all": "全选",
+  "Upload %lu with Pixel": "通过 Pixel 上传 %lu 项",
+  "Check %lu again with Google": "用 Google 重新检查 %lu 项",
+  "Share list of %lu": "共享 %lu 项的列表",
+  "Google Photos keeps one item per identical file. While the existing copy is in Google Photos, uploading again probably adds nothing and frees no storage. To move an item, first delete it on photos.google.com and empty the Trash, then upload it here. Try a few items first.": "Google 相册对完全相同的文件只保留一项。在现有副本仍在 Google 相册中时，再次上传可能不会添加任何内容，也不会释放存储空间。要转移某项，请先在 photos.google.com 上删除并清空回收站，然后在此上传。请先用几项试一下。",
+  "Upload": "上传",
+  "%lu items are no longer in Google Photos. They are now in Not backed up, ready to upload with Pixel.": "%lu 项已不在 Google 相册中。它们现在位于“未备份”，可以通过 Pixel 上传。",
+  "Listed: items Check with Google found in Google Photos that Pixel did not upload from this iPhone. Some use your account storage (Google Photos' own backup in original quality); others may not (Storage saver uploads before June 2021, uploads from Pixel on another device, shared items). Items not checked yet are in Not backed up.": "列出：“用 Google 检查”在 Google 相册中找到、但不是从这部 iPhone 通过 Pixel 上传的项目。其中一些占用帐号存储空间（Google 相册自身以原始画质备份的项目）；另一些可能不占用（2021 年 6 月之前以节省空间画质上传的项目、其他设备上通过 Pixel 上传的项目、共享的项目）。尚未检查的项目位于“未备份”。",
+  "In Google Photos, not uploaded by Pixel": "在 Google 相册中，非 Pixel 上传",
+  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "在 Google 相册中，但通过其他方式上传，例如 Google 相册自身的备份。"
 }

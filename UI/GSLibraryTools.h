@@ -14,6 +14,10 @@
 @interface GSNotBackedUpController : GSLibraryTableController
 @end
 
+// Items in Google Photos (found by Check with Google) that Pixel did not upload, to
+// upload again with Pixel after the old copy is deleted on photos.google.com.
+@interface GSOtherUploadsController : GSLibraryTableController
+@end
 // Photos and videos proven to be in Google Photos at full quality, offered for
 // deletion from this iPhone.
 @interface GSFreeUpSpaceController : GSLibraryTableController

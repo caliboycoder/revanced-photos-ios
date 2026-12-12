@@ -296,5 +296,18 @@
   "%lu items left · %@ to upload": "Còn %lu mục · còn %@ cần tải lên",
   "Estimating time left…": "Đang ước tính thời gian còn lại…",
   "About %@ remaining at %@": "Còn khoảng %@ với tốc độ %@",
-  "Uploads are paused.": "Đã tạm dừng tải lên."
+  "Uploads are paused.": "Đã tạm dừng tải lên.",
+  "Not uploaded by Pixel": "Không tải lên bằng Pixel",
+  "%lu photos and videos are in Google Photos but were not uploaded by Pixel.": "%lu ảnh và video có trong Google Photos nhưng không được tải lên bằng Pixel.",
+  "Deselect all": "Bỏ chọn tất cả",
+  "Select all": "Chọn tất cả",
+  "Upload %lu with Pixel": "Tải %lu mục lên bằng Pixel",
+  "Check %lu again with Google": "Kiểm tra lại %lu mục với Google",
+  "Share list of %lu": "Chia sẻ danh sách %lu mục",
+  "Google Photos keeps one item per identical file. While the existing copy is in Google Photos, uploading again probably adds nothing and frees no storage. To move an item, first delete it on photos.google.com and empty the Trash, then upload it here. Try a few items first.": "Google Photos giữ một mục cho mỗi tệp giống hệt nhau. Khi bản hiện có vẫn còn trong Google Photos, tải lên lại có lẽ không thêm gì và không giải phóng dung lượng. Để chuyển một mục, trước tiên hãy xóa mục đó trên photos.google.com và dọn sạch Thùng rác, rồi tải lên tại đây. Hãy thử với vài mục trước.",
+  "Upload": "Tải lên",
+  "%lu items are no longer in Google Photos. They are now in Not backed up, ready to upload with Pixel.": "%lu mục không còn trong Google Photos. Các mục này hiện ở Chưa sao lưu, sẵn sàng tải lên bằng Pixel.",
+  "Listed: items Check with Google found in Google Photos that Pixel did not upload from this iPhone. Some use your account storage (Google Photos' own backup in original quality); others may not (Storage saver uploads before June 2021, uploads from Pixel on another device, shared items). Items not checked yet are in Not backed up.": "Danh sách: các mục Kiểm tra với Google tìm thấy trong Google Photos nhưng Pixel không tải lên từ iPhone này. Một số dùng dung lượng tài khoản (bản sao lưu chất lượng gốc của chính Google Photos); số khác có thể không (tải lên Tiết kiệm dung lượng trước tháng 6/2021, tải lên bằng Pixel trên thiết bị khác, mục được chia sẻ). Các mục chưa kiểm tra nằm trong Chưa sao lưu.",
+  "In Google Photos, not uploaded by Pixel": "Có trong Google Photos, không tải lên bằng Pixel",
+  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "Có trong Google Photos nhưng được tải lên theo cách khác, ví dụ bằng bản sao lưu của chính Google Photos."
 }
