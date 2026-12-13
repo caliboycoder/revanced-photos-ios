@@ -72,6 +72,7 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
 | Photos uploaded with Pixel showed as "No Pixel upload" again once their jobs left the upload history (for example after Clear completed history), or when a re-import matched an earlier upload without a photo link. Uploads are now remembered separately from the history. | — |
 | Long text at the top and bottom of Not backed up, Free up space, Duplicate photos and Problems was cut off; it now wraps. | — |
+| Automatic backups failed with "items can't be backed up": the routing account and Google's sign-in email were compared as exact text, so a difference in capital letters refused every backup. They are now compared ignoring case, and diagnostics record which account check failed. | — |
 | Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
 | Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
 | The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |
