@@ -50,6 +50,9 @@ FOUNDATION_EXPORT GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL al
 
 // Bytes of the asset's resources as PhotoKit reports them (0 if unknown).
 FOUNDATION_EXPORT long long GSAssetSize(PHAsset *asset);
+// In Google Photos (found by Check with Google, not edited since) without a Pixel
+// upload: uploaded another way, for example by Google Photos' own backup.
+FOUNDATION_EXPORT BOOL GSUploadedOutsidePixel(PHAsset *asset, GSHistoryIndex *history);
 
 // Deletes assets from this iPhone. iOS asks the user to confirm; the items move to
 // Recently Deleted. Completion runs on the main queue.

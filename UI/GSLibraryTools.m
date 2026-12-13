@@ -499,6 +499,390 @@ static void GSWrapSectionText(UIView *view) {
 }
 @end
 
+#pragma mark - In Google Photos, not uploaded by Pixel
+
+// Items Check with Google found in Google Photos that have no Pixel upload. They were
+// uploaded another way (Google Photos' own backup, another device, a shared item, an
+// old Storage saver upload), so some of them may use the account's storage.
+@interface GSOtherUploadsController ()
+@property (nonatomic, strong) NSArray<PHAsset *> *assets;
+@property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *sizes;
+@property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *statuses;
+@property (nonatomic, strong) NSMutableSet<NSString *> *selected;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic, copy) NSString *summary;
+@property (nonatomic) BOOL loading;
+@property (nonatomic) BOOL checking;
+@property (nonatomic) BOOL stopRequested;
+// No Pixel upload and never checked with Google: checking finds new items, for
+// example from Google Photos' own backup. Section 0 offers that check.
+@property (nonatomic, strong) NSArray<PHAsset *> *unchecked;
+@property (nonatomic, copy) NSString *checkLine;
+@end
+@implementation GSOtherUploadsController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Not uploaded by Pixel");
+    self.images = [PHCachingImageManager new];
+    self.assets = @[];
+    self.unchecked = @[];
+    self.selected = [NSMutableSet set];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 72;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:GSL(@"Actions")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(showActions:)];
+    [self reload];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController)
+        self.stopRequested = YES;
+}
+- (void)reload {
+    if (self.loading || self.checking)
+        return;
+    if (!GSLibraryAccess()) {
+        self.summary = GSL(@"Allow access to your photo library.");
+        [self.tableView reloadData];
+        return;
+    }
+    self.loading = YES;
+    self.summary = GSL(@"Checking your library…");
+    [self.tableView reloadData];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
+        PHFetchResult<PHAsset *> *library = GSFetchLibrary();
+        NSMutableArray *found = [NSMutableArray array];
+        NSMutableDictionary *sizes = [NSMutableDictionary dictionary];
+        NSMutableDictionary *statuses = [NSMutableDictionary dictionary];
+        NSMutableArray *unchecked = [NSMutableArray array];
+        for (NSUInteger i = 0; history && i < library.count; i++) {
+            @autoreleasepool {
+                PHAsset *asset = library[i];
+                if ([history statusForAsset:asset] == GSLibraryStatusNone &&
+                    [GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusNone)
+                    [unchecked addObject:asset];
+                if (!GSUploadedOutsidePixel(asset, history))
+                    continue;
+                GSLibraryStatus pixel = [history statusForAsset:asset];
+                [found addObject:asset];
+                statuses[asset.localIdentifier] = @(pixel);
+                sizes[asset.localIdentifier] = @(GSAssetSize(asset));
+            }
+        }
+        NSString *summary =
+            !history ? GSL(@"Pixel request failed. Check the account, storage and queue in this "
+                           @"app.")
+                     : [NSString stringWithFormat:GSL(@"%lu photos and videos are in Google "
+                                                      @"Photos but were not uploaded by Pixel."),
+                                                  (unsigned long)found.count];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.loading = NO;
+            self.assets = found;
+            self.unchecked = unchecked;
+            self.sizes = sizes;
+            self.statuses = statuses;
+            NSMutableSet *present = [NSMutableSet set];
+            for (PHAsset *asset in found)
+                [present addObject:asset.localIdentifier];
+            [self.selected intersectSet:present];
+            self.summary = summary;
+            [self.tableView reloadData];
+        });
+    });
+}
+- (NSArray<PHAsset *> *)selectedAssets {
+    NSMutableArray *chosen = [NSMutableArray array];
+    for (PHAsset *asset in self.assets)
+        if ([self.selected containsObject:asset.localIdentifier])
+            [chosen addObject:asset];
+    return chosen;
+}
+- (void)showActions:(UIBarButtonItem *)item {
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:nil
+                                            message:nil
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<PHAsset *> *chosen = self.selectedAssets;
+    if (self.checking) {
+        [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Stop checking")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+                                                    self.stopRequested = YES;
+                                                }]];
+    } else if (self.assets.count) {
+        BOOL all = self.selected.count == self.assets.count;
+        [sheet addAction:[UIAlertAction
+                             actionWithTitle:all ? GSL(@"Deselect all") : GSL(@"Select all")
+                                       style:UIAlertActionStyleDefault
+                                     handler:^(UIAlertAction *action) {
+                                         [self.selected removeAllObjects];
+                                         if (!all)
+                                             for (PHAsset *asset in self.assets)
+                                                 [self.selected addObject:asset.localIdentifier];
+                                         [self.tableView reloadData];
+                                     }]];
+        if (chosen.count) {
+            [sheet addAction:[UIAlertAction
+                                 actionWithTitle:[NSString
+                                                     stringWithFormat:GSL(@"Upload %lu with Pixel"),
+                                                                      (unsigned long)chosen.count]
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *action) {
+                                             [self confirmUpload:chosen];
+                                         }]];
+            [sheet addAction:[UIAlertAction
+                                 actionWithTitle:[NSString
+                                                     stringWithFormat:GSL(@"Check %lu again with "
+                                                                          @"Google"),
+                                                                      (unsigned long)chosen.count]
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *action) {
+                                             [self check:chosen fresh:NO];
+                                         }]];
+            [sheet addAction:[UIAlertAction
+                                 actionWithTitle:[NSString
+                                                     stringWithFormat:GSL(@"Share list of %lu"),
+                                                                      (unsigned long)chosen.count]
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *action) {
+                                             [self shareList:chosen];
+                                         }]];
+        }
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Refresh")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self reload];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    GSPresentSheet(self, sheet, item);
+}
+- (void)confirmUpload:(NSArray<PHAsset *> *)assets {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:GSL(@"Upload %lu with Pixel"),
+                                                            (unsigned long)assets.count]
+                         message:
+                             GSL(@"Google Photos keeps one item per identical file. While "
+                                 @"the existing copy is in Google Photos, uploading again "
+                                 @"probably adds nothing and frees no storage. To move an item, "
+                                 @"first delete it on photos.google.com and empty the Trash, "
+                                 @"then upload it here. Try a few items first.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert
+        addAction:[UIAlertAction actionWithTitle:GSL(@"Upload")
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *action) {
+                                             __weak GSOtherUploadsController *weak = self;
+                                             GSUploadAssets(self, assets, ^(NSDictionary *state) {
+                                                 if ([state[@"active"] boolValue])
+                                                     return;
+                                                 weak.summary = GSL(@"Queued. Uploads continue "
+                                                                    @"while the app is open.");
+                                                 [weak.tableView reloadData];
+                                             });
+                                         }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)check:(NSArray<PHAsset *> *)assets fresh:(BOOL)fresh {
+    if (self.checking || !assets.count)
+        return;
+    self.checking = YES;
+    self.stopRequested = NO;
+    self.checkLine = GSL(@"Checking your library…");
+    [self.tableView reloadData];
+    GSKeepAwake(YES);
+    NSArray *selection = [assets copy];
+    __weak GSOtherUploadsController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        NSString *problem = nil;
+        for (PHAsset *asset in selection) {
+            @autoreleasepool {
+                if (weak == nil || weak.stopRequested)
+                    break;
+                NSError *error = nil;
+                GSLibraryStatus status = GSCheckAssetWithGoogle(
+                    asset, NO,
+                    ^BOOL {
+                        return weak == nil || weak.stopRequested;
+                    },
+                    &error);
+                checked++;
+                if (status == GSLibraryStatusVerified)
+                    found++;
+                else if (status == GSLibraryStatusMissing)
+                    missing++;
+                else {
+                    unavailable++;
+                    if ([error.domain isEqual:@"Gunshot"] && error.code == 1) {
+                        problem = error.localizedDescription;
+                        break;
+                    }
+                }
+                if (checked % 25 == 0)
+                    [GSAuditStore.shared save];
+                NSString *line = [NSString
+                    stringWithFormat:GSL(@"Checked %lu of %lu · In Google Photos %lu · Not found "
+                                         @"%lu · Could not check %lu"),
+                                     (unsigned long)checked, (unsigned long)selection.count,
+                                     (unsigned long)found, (unsigned long)missing,
+                                     (unsigned long)unavailable];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    weak.checkLine = line;
+                    [weak.tableView reloadData];
+                });
+            }
+        }
+        [GSAuditStore.shared save];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwake(NO);
+            GSOtherUploadsController *view = weak;
+            if (!view)
+                return;
+            view.checking = NO;
+            if (problem)
+                GSShowMessage(view, GSL(@"Check with Google"), problem);
+            else if (missing && fresh)
+                GSShowMessage(view, GSL(@"Check with Google"),
+                              [NSString stringWithFormat:GSL(@"%lu items were not found in Google "
+                                                             @"Photos. They stay in Not backed "
+                                                             @"up, ready to upload with Pixel."),
+                                                         (unsigned long)missing]);
+            else if (missing)
+                GSShowMessage(view, GSL(@"Check with Google"),
+                              [NSString stringWithFormat:GSL(@"%lu items are no longer in Google "
+                                                             @"Photos. They are now in Not backed "
+                                                             @"up, ready to upload with Pixel."),
+                                                         (unsigned long)missing]);
+            [view reload];
+        });
+    });
+}
+// A text file of the selected items (date, type, file name) to find them on
+// photos.google.com.
+- (void)shareList:(NSArray<PHAsset *> *)assets {
+    NSMutableString *text = [NSMutableString stringWithString:@"Date\tType\tFile name\n"];
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    for (PHAsset *asset in assets) {
+        NSString *name = GSPrimaryResource(asset).originalFilename ?: @"";
+        NSString *date = asset.creationDate ? [formatter stringFromDate:asset.creationDate] : @"";
+        [text appendFormat:@"%@\t%@\t%@\n", date, GSKindText(asset), name];
+    }
+    NSURL *file =
+        [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                   stringByAppendingPathComponent:@"not-uploaded-by-pixel.txt"]];
+    if (![text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil])
+        return;
+    UIActivityViewController *share =
+        [[UIActivityViewController alloc] initWithActivityItems:@[ file ]
+                                          applicationActivities:nil];
+    share.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    [self presentViewController:share animated:YES completion:nil];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0)
+        return (self.unchecked.count && !self.loading) || self.checking ? 1 : 0;
+    return self.assets.count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section != 0)
+        return nil;
+    if (!self.selected.count || self.loading)
+        return self.summary;
+    long long bytes = 0;
+    for (NSString *identifier in self.selected)
+        bytes += [self.sizes[identifier] longLongValue];
+    return [NSString stringWithFormat:@"%@\n%@", self.summary ?: @"",
+                                      [NSString stringWithFormat:GSL(@"%lu selected · %@"),
+                                                                 (unsigned long)self.selected.count,
+                                                                 GSBytes(bytes)]];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return nil;
+    return GSL(@"Listed: items Check with Google found in Google Photos that Pixel did not upload "
+               @"from this iPhone. Some use your account storage (Google Photos' own backup in "
+               @"original quality); others may not (Storage saver uploads before June 2021, "
+               @"uploads from Pixel on another device, shared items). Items not checked yet "
+               @"are in Not backed up.");
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
+    if (path.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"check"];
+        if (!cell)
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"check"];
+        cell.textLabel.numberOfLines = 0;
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.textLabel.textColor = self.view.tintColor;
+        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.shield"];
+        if (self.checking) {
+            cell.textLabel.text = GSL(@"Stop checking");
+            cell.detailTextLabel.text = self.checkLine;
+        } else {
+            cell.textLabel.text =
+                [NSString stringWithFormat:GSL(@"Check %lu new items with Google"),
+                                           (unsigned long)self.unchecked.count];
+            cell.detailTextLabel.text = GSL(
+                @"Photos and videos with no Pixel upload that were never checked, for example "
+                @"new ones from Google Photos' own backup. Each item on this iPhone is looked "
+                @"up by its exact fingerprint; nothing is uploaded. Items found are added here.");
+        }
+        return cell;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"asset"];
+    if (!cell)
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"asset"];
+    PHAsset *asset = self.assets[path.row];
+    cell.textLabel.text = [NSString
+        stringWithFormat:@"%@ · %@ · %@", GSKindText(asset), GSDateText(asset.creationDate),
+                         GSBytes([self.sizes[asset.localIdentifier] longLongValue])];
+    GSLibraryStatus pixel = [self.statuses[asset.localIdentifier] integerValue];
+    cell.detailTextLabel.text = pixel == GSLibraryStatusQueued || pixel == GSLibraryStatusFailed
+                                    ? GSLibraryStatusText(pixel)
+                                    : GSL(@"In Google Photos, not uploaded by Pixel");
+    cell.detailTextLabel.textColor =
+        pixel == GSLibraryStatusFailed ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
+    cell.accessoryType = [self.selected containsObject:asset.localIdentifier]
+                             ? UITableViewCellAccessoryCheckmark
+                             : UITableViewCellAccessoryNone;
+    GSLoadThumbnail(self.images, asset, cell);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 0) {
+        if (self.checking)
+            self.stopRequested = YES;
+        else
+            [self check:self.unchecked fresh:YES];
+        return;
+    }
+    NSString *identifier = self.assets[path.row].localIdentifier;
+    if ([self.selected containsObject:identifier])
+        [self.selected removeObject:identifier];
+    else
+        [self.selected addObject:identifier];
+    [tableView reloadData];
+}
+@end
+
 #pragma mark - Free up space
 
 @interface GSFreeUpSpaceController ()

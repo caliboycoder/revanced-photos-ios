@@ -217,6 +217,10 @@ PHFetchResult<PHAsset *> *GSFetchLibrary(void) {
     return [PHAsset fetchAssetsWithOptions:options];
 }
 
+BOOL GSUploadedOutsidePixel(PHAsset *asset, GSHistoryIndex *history) {
+    return history && [GSAuditStore.shared statusForAsset:asset] == GSLibraryStatusVerified &&
+           [history statusForAsset:asset] != GSLibraryStatusUploaded;
+}
 GSLibraryStatus GSStatusForAsset(PHAsset *asset, GSHistoryIndex *history) {
     GSLibraryStatus audited = [GSAuditStore.shared statusForAsset:asset];
     GSLibraryStatus uploaded = [history statusForAsset:asset];
@@ -385,6 +389,7 @@ NSString *GSLibraryStatusText(GSLibraryStatus status) {
     case GSLibraryStatusMissing:
         return GSL(@"Not found in Google Photos");
     default:
-        return GSL(@"No Pixel upload");
+        // Not "missing": Pixel cannot know until Check with Google looks the file up.
+        return GSL(@"No Pixel upload · not checked with Google yet");
     }
 }

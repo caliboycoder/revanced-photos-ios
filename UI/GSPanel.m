@@ -390,7 +390,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         }];
     [groups addObject:@{
         @"title" : GSL(@"Library"),
-        @"rows" : @[ @21, @22, @23 ],
+        @"rows" : @[ @21, @28, @22, @23 ],
         @"footer" : GSL(@"Free up space lists only items Pixel uploaded in original quality or "
                         @"that Check with Google found. Deleted items go to Recently Deleted.")
     }];
@@ -624,7 +624,8 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             GSL(@"Problems"),
             GSL(@"Keep uploading in the background"),
             GSL(@"Hide storage offers"),
-            GSL(@"Check for updates")
+            GSL(@"Check for updates"),
+            GSL(@"Not uploaded by Pixel")
         ];
         NSArray *icons = @[
             @"photo",
@@ -654,7 +655,8 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             @"exclamationmark.triangle",
             @"arrow.up.circle",
             @"eye.slash",
-            @"arrow.down.circle"
+            @"arrow.down.circle",
+            @"arrow.triangle.2.circlepath.icloud"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -701,6 +703,9 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         if (control == 21)
             cell.detailTextLabel.text =
                 GSL(@"Items with no Pixel upload. Check them with Google or upload them.");
+        if (control == 28)
+            cell.detailTextLabel.text = GSL(@"In Google Photos but uploaded another way, for "
+                                            @"example by Google Photos' own backup.");
         if (control == 22)
             cell.detailTextLabel.text = GSL(@"Delete items from this iPhone that are safely in "
                                             @"Google Photos.");
@@ -1155,6 +1160,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
     if (control == 16 || control == 19 || control == 25 || control == 26)
         return;
     UIViewController *tool = control == 21   ? [GSNotBackedUpController new]
+                             : control == 28 ? [GSOtherUploadsController new]
                              : control == 22 ? [GSFreeUpSpaceController new]
                              : control == 23 ? [GSDuplicatesController new]
                              : control == 24 ? [GSProblemsController new]
