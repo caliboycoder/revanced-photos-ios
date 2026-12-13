@@ -309,5 +309,9 @@
   "%lu items are no longer in Google Photos. They are now in Not backed up, ready to upload with Pixel.": "%lu items are no longer in Google Photos. They are now in Not backed up, ready to upload with Pixel.",
   "Listed: items Check with Google found in Google Photos that Pixel did not upload from this iPhone. Some use your account storage (Google Photos' own backup in original quality); others may not (Storage saver uploads before June 2021, uploads from Pixel on another device, shared items). Items not checked yet are in Not backed up.": "Listed: items Check with Google found in Google Photos that Pixel did not upload from this iPhone. Some use your account storage (Google Photos' own backup in original quality); others may not (Storage saver uploads before June 2021, uploads from Pixel on another device, shared items). Items not checked yet are in Not backed up.",
   "In Google Photos, not uploaded by Pixel": "In Google Photos, not uploaded by Pixel",
-  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "In Google Photos but uploaded another way, for example by Google Photos' own backup."
+  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "In Google Photos but uploaded another way, for example by Google Photos' own backup.",
+  "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.": "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.",
+  "Check %lu new items with Google": "Check %lu new items with Google",
+  "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.",
+  "No Pixel upload · not checked with Google yet": "No Pixel upload · not checked with Google yet"
 }

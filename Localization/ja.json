@@ -309,5 +309,9 @@
   "%lu items are no longer in Google Photos. They are now in Not backed up, ready to upload with Pixel.": "%lu 件は Google フォトにありません。「未バックアップ」に移動したので、Pixel でアップロードできます。",
   "Listed: items Check with Google found in Google Photos that Pixel did not upload from this iPhone. Some use your account storage (Google Photos' own backup in original quality); others may not (Storage saver uploads before June 2021, uploads from Pixel on another device, shared items). Items not checked yet are in Not backed up.": "表示されるのは、「Google で確認」で Google フォトに見つかったが、この iPhone から Pixel でアップロードされていない項目です。アカウントの容量を使うもの（Google フォト自体の元の画質のバックアップ）と、使わない可能性があるもの（2021 年 6 月以前の節約画質のアップロード、別のデバイスの Pixel でのアップロード、共有された項目）があります。未確認の項目は「未バックアップ」にあります。",
   "In Google Photos, not uploaded by Pixel": "Google フォトにあり、Pixel 以外でアップロード",
-  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "Google フォトにあるが、Google フォト自体のバックアップなど別の方法でアップロードされた項目。"
+  "In Google Photos but uploaded another way, for example by Google Photos' own backup.": "Google フォトにあるが、Google フォト自体のバックアップなど別の方法でアップロードされた項目。",
+  "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.": "%lu 件は Google フォトに見つかりませんでした。「未バックアップ」に残り、Pixel でアップロードできます。",
+  "Check %lu new items with Google": "新しい %lu 件を Google で確認",
+  "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "Pixel でアップロードされておらず、まだ確認していない写真と動画です（Google フォト自体のバックアップで新しく追加されたものなど）。この iPhone 上の各項目を正確なフィンガープリントで照合します。何もアップロードされません。見つかった項目はここに追加されます。",
+  "No Pixel upload · not checked with Google yet": "Pixel でのアップロードなし · まだ Google で未確認"
 }

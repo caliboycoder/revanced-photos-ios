@@ -389,6 +389,7 @@ NSString *GSLibraryStatusText(GSLibraryStatus status) {
     case GSLibraryStatusMissing:
         return GSL(@"Not found in Google Photos");
     default:
-        return GSL(@"No Pixel upload");
+        // Not "missing": Pixel cannot know until Check with Google looks the file up.
+        return GSL(@"No Pixel upload · not checked with Google yet");
     }
 }
