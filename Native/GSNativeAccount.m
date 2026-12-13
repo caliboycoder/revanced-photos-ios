@@ -40,6 +40,11 @@ NSDictionary *GSNativeAccountSummary(void) {
         return nil;
     return @{@"email" : email, @"identifier" : identifier};
 }
+id GSNativeViewingAccountID(void) {
+    if (!NSThread.isMainThread)
+        return nil;
+    return GSPhotosGetObject(GSPhotosGetObject(GSSource.manager, @"viewingAccount"), @"accountID");
+}
 BOOL GSNativeAccountMatches(id accountID) {
     if (!NSThread.isMainThread || !accountID)
         return NO;

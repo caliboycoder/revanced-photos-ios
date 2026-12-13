@@ -605,23 +605,38 @@ int main(void) {
         [wrong start];
         Drain(4);
         assert(queued == 2 && failures == 1);
+        // The failed check is recorded without account data.
+        NSDictionary *why = GSBackupRequestsSnapshot()[@"lastMismatch"];
+        assert([why[@"routingAccountMatches"] boolValue] &&
+               ![why[@"backupAccountMatches"] boolValue]);
+        assert([GSBackupRequestsSnapshot()[@"mismatchBackupAccount"] unsignedIntegerValue] == 1);
+        assert(![why.description containsString:@"example.com"]);
+        // Google's sign-in email differs from the routing account only in letter case:
+        // the same account, so it routes.
+        GSFixtureSelectAccount(GSFixtureMakeAccount(@"fixture-user-A", @"Test@Example.COM"));
+        id cased = Request(GMUAssetUploadRequest.class,
+                           [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+        [cased start];
+        Drain(5);
+        assert(queued == 3 && failures == 1);
+        GSFixtureSelectAccount(primaryAccount);
         remoteMatch = NO;
         id missing = Request(GMUAssetUploadRequest.class,
                              [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
         [missing start];
-        Drain(5);
-        assert(queued == 3 && nativePayload == 0 && failures == 2);
+        Drain(6);
+        assert(queued == 4 && nativePayload == 0 && failures == 2);
         id live = Request(GMULivePhotoSingleUploadRequest.class,
                           [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
         [live start];
-        Drain(6);
-        assert(queued == 4 && successes == 4);
+        Drain(7);
+        assert(queued == 5 && successes == 5);
         id cancel = Request(GMUAssetUploadRequest.class,
                             [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
         [cancel start];
         [cancel cancel];
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-        assert(queued == 4);
+        assert(queued == 5);
 #ifndef GS_TEST_LEGACY
         __block NSUInteger released = 0, denied = 0;
         ((void (*)(id, SEL, id, BOOL, BOOL, id, id, id, id))objc_msgSend)(
@@ -640,17 +655,17 @@ int main(void) {
                                                             });
         assert(released == 1 && denied == 2 && nativePayload == 0);
         NSDictionary *d = GSBackupRequestsSnapshot();
-        assert([d[@"nativeReconciled"] integerValue] == 3 &&
+        assert([d[@"nativeReconciled"] integerValue] == 4 &&
                [d[@"nativePayloadBlocked"] integerValue] == 3);
 #else
         NSDictionary *d = GSBackupRequestsSnapshot();
-        assert([d[@"nativeReconciled"] integerValue] == 3 &&
+        assert([d[@"nativeReconciled"] integerValue] == 4 &&
                [d[@"nativePayloadBlocked"] integerValue] == 1);
 #endif
         remoteMatch = YES;
         [[PHSActionsGridModel new] backupLocalAssets:@[ [PHAsset new] ]];
-        Drain(7);
-        assert(queued == 5 && successes == 5 && nativePayload == 0);
+        Drain(8);
+        assert(queued == 6 && successes == 6 && nativePayload == 0);
         // The native scheduler must wait for each configured condition, then hand off
         // without opening settings, spending retries, or starting native payloads.
         atomic_bool *conditions[] = {&online, &wifi, &charging, &paused};

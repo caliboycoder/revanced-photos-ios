@@ -30,6 +30,8 @@ static char GSTransferKey;
 static BOOL GSInstalled;
 static NSObject *GSLock;
 static NSMutableDictionary *GSCounts;
+// Why the last account check failed: booleans and class names only, no account data.
+static NSDictionary *GSLastMismatch;
 // Each overlapping request owns one registration, even for the same asset.
 static NSCountedSet *GSReconciling;
 static void GSCount(NSString *key) {
@@ -46,6 +48,8 @@ NSDictionary *GSBackupRequestsSnapshot(void) {
     @synchronized(GSLock) {
         NSMutableDictionary *d = [GSCounts mutableCopy];
         d[@"available"] = @YES;
+        if (GSLastMismatch)
+            d[@"lastMismatch"] = GSLastMismatch;
         d[@"enabled"] = GSNativeRoutingEnabled() ? @YES : @NO;
         return d;
     }
@@ -162,10 +166,34 @@ static void GSStart(id request, SEL selector, IMP original) {
         NSString *destination = GSNativeRoutingAccount();
         if (transfer.cancelled)
             return;
-        if (![destination isEqual:account[@"email"]] ||
-            !GSNativeAccountMatches(
-                GSPhotosGetObject(GSPhotosGetObject(request, @"credentials"), @"accountID"))) {
+        NSString *email = account[@"email"];
+        // Email addresses are case-insensitive; Google and the queue may differ in case.
+        BOOL routingAccount = destination.length && email.length &&
+                              [destination caseInsensitiveCompare:email] == NSOrderedSame;
+        id requestID = GSPhotosGetObject(GSPhotosGetObject(request, @"credentials"), @"accountID");
+        BOOL backupAccount = GSNativeAccountMatches(requestID);
+        if (!routingAccount || !backupAccount) {
+            id viewingID = GSNativeViewingAccountID();
+            NSDictionary *why = @{
+                @"signedIn" : @(account != nil),
+                @"routingAccountSet" : @(destination.length > 0),
+                @"routingAccountMatches" : @(routingAccount),
+                @"backupAccountMatches" : @(backupAccount),
+                @"requestAccountIDClass" : requestID ? NSStringFromClass([requestID class])
+                                                     : @"nil",
+                @"viewingAccountIDClass" : viewingID ? NSStringFromClass([viewingID class])
+                                                     : @"nil",
+                @"accountIDDescriptionsMatch" :
+                    @(requestID && viewingID &&
+                      [[requestID description] isEqualToString:[viewingID description]])
+            };
+            @synchronized(GSLock) {
+                GSLastMismatch = why;
+            }
             GSCount(@"accountMismatch");
+            GSCount(!account          ? @"mismatchNotSignedIn"
+                    : !routingAccount ? @"mismatchRoutingAccount"
+                                      : @"mismatchBackupAccount");
             GSFail(request, 2);
             return;
         }

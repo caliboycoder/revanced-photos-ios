@@ -10,3 +10,5 @@ FOUNDATION_EXPORT char *GSNativeBearer(const char *identifier);
 FOUNDATION_EXPORT BOOL GSNativeAccountMatches(id accountID);
 // Main thread; compare a nonempty SSO userID string against the signed-in identity.
 FOUNDATION_EXPORT BOOL GSNativeIdentityMatches(NSString *identifier);
+// accountID of the account shown in Google Photos (main thread), or nil.
+FOUNDATION_EXPORT id GSNativeViewingAccountID(void);
