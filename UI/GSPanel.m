@@ -1346,7 +1346,10 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                          [state[@"failed"] unsignedLongValue],
                          [state[@"remaining"] unsignedLongValue]];
     NSString *reason = state[@"stopReason"], *help = nil;
-    if ([state[@"active"] boolValue])
+    if ([state[@"active"] boolValue] && [state[@"waiting"] boolValue])
+        help = GSL(@"Waiting for uploads to catch up before preparing more, so the queue does "
+                   @"not fill this iPhone's storage. Keep the app open.");
+    else if ([state[@"active"] boolValue])
         help = GSL(@"Preparing originals. Keep the app open.");
     else if ([reason isEqual:@"account_changed"])
         help = GSL(@"Preparation stopped because the account changed. Reconnect and select the "

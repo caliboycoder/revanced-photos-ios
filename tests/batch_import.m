@@ -6,6 +6,8 @@ static NSString *Identity = @"identity-A", *Account = @"a@example.com";
 static NSUInteger Queued, Exports, Fetches, MaxFetch, LiveAssets, PeakAssets;
 static BOOL FailExport, FailQueue, SwitchDuringExport, CancelDuringExport, Offline;
 static NSString *LastDirectory;
+// Backlog: report a full queue for this many requests, then an empty one.
+static NSUInteger FullBacklogReplies, BacklogRequests;
 @interface PHFetchResult ()
 @property (nonatomic, strong) NSArray *items;
 @end
@@ -62,6 +64,14 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         return @{@"selected" : Account};
     if ([request[@"op"] isEqual:@"options"])
         return @{@"quality" : @"original"};
+    if ([request[@"op"] isEqual:@"backlog"]) {
+        BacklogRequests++;
+        if (FullBacklogReplies) {
+            FullBacklogReplies--;
+            return @{@"items" : @40, @"bytes" : @0};
+        }
+        return @{@"items" : @0, @"bytes" : @0};
+    }
     assert(NO);
     return nil;
 }
@@ -173,6 +183,13 @@ int main(void) {
         Offline = NO;
         result = Run(@[ @"0", @"1" ]);
         assert(Queued == before + 2 && [result[@"queued"] intValue] == 2);
+        // A full queue makes the batch wait instead of copying more originals.
+        FullBacklogReplies = 2;
+        BacklogRequests = 0;
+        NSDate *started = NSDate.date;
+        result = Run(@[ @"0" ]);
+        assert(Queued == before + 3 && BacklogRequests >= 3 && -started.timeIntervalSinceNow >= 2 &&
+               ![result[@"waiting"] boolValue]);
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
               @"retry and private batch diagnostics");

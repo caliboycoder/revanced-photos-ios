@@ -103,6 +103,8 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         return @{@"selected" : @"fixture@example.com"};
     if ([op isEqual:@"options"])
         return @{@"quality" : @"original"};
+    if ([op isEqual:@"backlog"])
+        return @{@"items" : @0, @"bytes" : @0};
     if ([op isEqual:@"begin"]) {
         assert([request[@"quality"] isEqual:@"original"] &&
                [request[@"account"] isEqual:@"fixture@example.com"] &&

@@ -301,3 +301,22 @@ func TestCompletedJobsAreRecordedAtOpen(t *testing.T) {
 		t.Fatalf("record rewritten on every start: %q", raw)
 	}
 }
+
+func TestBacklogCountsUnfinishedBytes(t *testing.T) {
+	e := newEngine(t, nil)
+	a := importWith(t, e, "asset-a/L0/001", "aaaa")
+	importWith(t, e, "asset-b/L0/001", "bbbbbb")
+	done := importWith(t, e, "asset-c/L0/001", "cc")
+	done.State = "completed"
+	a.Uploaded = 1
+	var out struct {
+		Ok   bool
+		Data struct{ Items, Bytes int64 }
+	}
+	if err := json.Unmarshal(e.HandleJSON([]byte(`{"op":"backlog"}`), "googlephotos"), &out); err != nil || !out.Ok {
+		t.Fatal("backlog op failed")
+	}
+	if out.Data.Items != 2 || out.Data.Bytes != 3+6 {
+		t.Fatalf("backlog = %+v, want 2 items, 9 bytes", out.Data)
+	}
+}

@@ -29,6 +29,19 @@ static void GSRecordBatch(NSDictionary *snapshot) {
         GSLastBatch = [snapshot copy];
     }
 }
+// Each queued original is a full copy in the queue folder until it is uploaded. A
+// large batch would otherwise copy the whole library while uploads run one at a
+// time, filling the device. Prepare more only while the backlog is small.
+static const NSInteger GSBacklogItems = 40;
+static const long long GSBacklogBytes = 1LL << 30; // 1 GB
+static NSTimeInterval GSBacklogPoll = 2;
+static BOOL GSBacklogFull(void) {
+    NSDictionary *backlog = GSRequest(@{@"op" : @"backlog"}, nil);
+    if (![backlog isKindOfClass:NSDictionary.class])
+        return NO; // An older core without the request: do not block imports.
+    return [backlog[@"items"] integerValue] >= GSBacklogItems ||
+           [backlog[@"bytes"] longLongValue] >= GSBacklogBytes;
+}
 static NSString *GSCheckBatchAccount(GSImportBatch *batch) {
     if (batch.stopReason)
         return batch.stopReason;
@@ -90,6 +103,23 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                     reason = GSCheckBatchAccount(batch);
                     if (reason)
                         break;
+                    if (GSBacklogFull()) {
+                        state[@"stage"] = @"waiting_for_uploads";
+                        state[@"waiting"] = @YES;
+                        GSRecordBatch(state);
+                        if (progress) {
+                            NSDictionary *snapshot = [state copy];
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                progress(snapshot);
+                            });
+                        }
+                        while (!batch.stopReason && GSBacklogFull())
+                            [NSThread sleepForTimeInterval:GSBacklogPoll];
+                        [state removeObjectForKey:@"waiting"];
+                        reason = GSCheckBatchAccount(batch);
+                        if (reason)
+                            break;
+                    }
                     state[@"stage"] = @"exporting";
                     GSRecordBatch(state);
                     id item = provider(index);

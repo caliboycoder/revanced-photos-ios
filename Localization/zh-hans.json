@@ -313,5 +313,6 @@
   "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.": "在 Google 相册中未找到 %lu 项。它们仍在“未备份”中，可以通过 Pixel 上传。",
   "Check %lu new items with Google": "用 Google 检查 %lu 个新项目",
   "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "没有通过 Pixel 上传且从未检查过的照片和视频，例如 Google 相册自身备份的新项目。将按精确指纹查找此 iPhone 上的每个项目，不会上传任何内容。找到的项目会添加到这里。",
-  "No Pixel upload · not checked with Google yet": "未通过 Pixel 上传 · 尚未用 Google 检查"
+  "No Pixel upload · not checked with Google yet": "未通过 Pixel 上传 · 尚未用 Google 检查",
+  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "正在等待上传跟上后再准备更多项目，以免队列占满这部 iPhone 的存储空间。请保持应用打开。"
 }
