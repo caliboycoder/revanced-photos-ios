@@ -313,5 +313,13 @@
   "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.": "Không tìm thấy %lu mục trong Google Photos. Các mục này vẫn ở Chưa sao lưu, sẵn sàng tải lên bằng Pixel.",
   "Check %lu new items with Google": "Kiểm tra %lu mục mới với Google",
   "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "Ảnh và video chưa được tải lên bằng Pixel và chưa từng được kiểm tra, ví dụ các mục mới từ bản sao lưu của chính Google Photos. Mỗi mục trên iPhone này được tra cứu theo dấu vân tay chính xác; không có gì được tải lên. Các mục tìm thấy sẽ được thêm vào đây.",
-  "No Pixel upload · not checked with Google yet": "Chưa tải lên bằng Pixel · chưa kiểm tra với Google"
+  "No Pixel upload · not checked with Google yet": "Chưa tải lên bằng Pixel · chưa kiểm tra với Google",
+  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "Đang chờ tải lên bắt kịp rồi mới chuẩn bị thêm, để hàng đợi không làm đầy bộ nhớ của iPhone này. Hãy để ứng dụng mở.",
+  "Newest %lu shown. Problems lists every failed upload.": "Đang hiển thị %lu mục mới nhất. Mục Sự cố liệt kê mọi lần tải lên thất bại.",
+  "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "Tải lên song song nhiều hơn giúp xong nhanh hơn với nhiều ảnh nhỏ. Chất lượng không đổi. Nếu tải lên bắt đầu thất bại, hãy chọn ít hơn.",
+  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "Ảnh và video từ Tệp, kể cả cả thư mục. Với ổ đĩa ngoài trong LiveContainer, nếu nút Mở không làm gì, hãy bật Fix File Picker trong cài đặt LiveContainer cho Google Photos.",
+  "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "Đã dừng chuẩn bị: iPhone này không đủ dung lượng trống. Pixel giữ một bản sao của mỗi tệp cho đến khi tải lên xong. Hãy giải phóng dung lượng rồi chọn các mục còn lại.",
+  "Code:": "Mã:",
+  "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "Đã bỏ qua %lu tệp trống (0 KB): Google Photos không thể lưu các tệp này.",
+  "The queue refused %lu items (Code: invalid request).": "Hàng đợi đã từ chối %lu mục (Mã: invalid request)."
 }

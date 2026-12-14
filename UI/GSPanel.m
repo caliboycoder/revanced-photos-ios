@@ -63,6 +63,8 @@
 @property (nonatomic, copy) void (^activityCompletion)(void);
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic, copy) NSString *statusLanguage;
+// Queue summary from "queue_stats": total jobs, items/bytes left, problems, speed.
+@property (nonatomic, strong) NSDictionary *stats;
 // Security-scoped folders picked in Files; released when their import finishes.
 @property (nonatomic, strong) NSArray<NSURL *> *scopedURLs;
 @property (nonatomic) BOOL checkingUpdate;
@@ -77,6 +79,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                                              : NSCalendarUnitSecond;
     return [formatter stringFromTimeInterval:MAX(seconds, 1)] ?: @"";
 }
+static const NSUInteger GSHistoryShown = 100;
 @implementation GSPanel
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -275,9 +278,13 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         NSMutableArray *jobs = [NSMutableArray array];
         NSInteger cursor = 0;
         NSDictionary *page = nil;
+        // The history shown is the newest 100 jobs; counts and the time estimate come
+        // from one summary. Fetching thousands of jobs every two seconds held the queue
+        // up and slowed uploads down on large libraries.
+        NSDictionary *stats = options ? GSRequest(@{@"op" : @"queue_stats"}, nil) : nil;
         if (options)
             do {
-                page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, &error);
+                page = GSRequest(@{@"op" : @"recent", @"cursor" : @(cursor)}, &error);
                 if (!page)
                     break;
                 NSArray *pageJobs = page[@"jobs"];
@@ -287,7 +294,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                 id next = page[@"next"];
                 NSInteger following =
                     [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
-                cursor = following > cursor ? following : -1;
+                cursor = following > cursor && jobs.count < GSHistoryShown ? following : -1;
             } while (cursor >= 0);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.refreshing = NO;
@@ -304,7 +311,8 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                 return;
             }
             BOOL changed = ![self.accounts isEqual:accounts] || ![self.options isEqual:options] ||
-                           ![self.jobs isEqual:jobs];
+                           ![self.jobs isEqual:jobs] || ![self.stats isEqual:stats];
+            self.stats = [stats isKindOfClass:NSDictionary.class] ? stats : nil;
             NSString *previousStatus = self.statusText, *previousLanguage = self.statusLanguage;
             self.accounts = accounts;
             self.options = [options mutableCopy];
@@ -475,10 +483,17 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
         return GSL(@"Connection status");
     if (section == self.queueSection)
         return [NSString
-            stringWithFormat:GSL(@"Upload history (%lu)"), (unsigned long)self.jobs.count];
+            stringWithFormat:GSL(@"Upload history (%lu)"), (unsigned long)[self historyTotal]];
     return [self groupForSection:section][@"title"];
 }
+- (NSUInteger)historyTotal {
+    return MAX([self.stats[@"total"] unsignedIntegerValue], self.jobs.count);
+}
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == self.queueSection && self.historyTotal > self.jobs.count)
+        return [NSString stringWithFormat:GSL(@"Newest %lu shown. Problems lists every failed "
+                                              @"upload."),
+                                          (unsigned long)self.jobs.count];
     return [self groupForSection:section][@"footer"];
 }
 - (BOOL)switchValueForControl:(NSInteger)control {
@@ -578,9 +593,7 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                                                                   : GSL(@"Google Photos account");
         NSString *status = GSLocalizedStatus(self.statusText, self.statusLanguage);
         // Time left for the queue, measured from recent uploads.
-        NSString *estimate =
-            GSQueueEstimateText(GSQueueEstimate(self.jobs, NSDate.date.timeIntervalSince1970,
-                                                [self.options[@"concurrent"] integerValue]));
+        NSString *estimate = GSQueueEstimateText(GSQueueEstimateFromStats(self.stats));
         if (estimate && [self.options[@"paused"] boolValue])
             estimate = [estimate stringByAppendingFormat:@"\n%@", GSL(@"Uploads are paused.")];
         cell.detailTextLabel.text =
@@ -699,7 +712,9 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             cell.textLabel.textColor = UIColor.systemRedColor;
         if (control == 20)
             cell.detailTextLabel.text = GSL(@"Photos and videos from Files, including whole "
-                                            @"folders.");
+                                            @"folders. For an external drive in LiveContainer, "
+                                            @"turn on Fix File Picker in LiveContainer's settings "
+                                            @"for Google Photos if Open does nothing.");
         if (control == 21)
             cell.detailTextLabel.text =
                 GSL(@"Items with no Pixel upload. Check them with Google or upload them.");
@@ -713,7 +728,8 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
             cell.detailTextLabel.text = GSL(@"Similar photos taken within two minutes, found on "
                                             @"this iPhone.");
         if (control == 24) {
-            NSUInteger problems = GSProblemCount(self.jobs);
+            NSUInteger problems = self.stats ? [self.stats[@"problems"] unsignedIntegerValue]
+                                             : GSProblemCount(self.jobs);
             cell.detailTextLabel.text =
                 problems ? [NSString stringWithFormat:GSL(@"%lu uploads need attention"),
                                                       (unsigned long)problems]
@@ -854,14 +870,18 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
 }
 - (void)chooseValueForControl:(NSInteger)control {
     NSString *key = @[ @"quality", @"concurrent", @"retries" ][control];
-    UIAlertController *sheet =
-        [UIAlertController alertControllerWithTitle:@[
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@[
             GSL(@"Quality"), GSL(@"Concurrent uploads"), GSL(@"Retry limit")
         ][control]
-                                            message:nil
-                                     preferredStyle:UIAlertControllerStyleActionSheet];
+                         message:control == 1 ? GSL(@"More parallel uploads finish many "
+                                                    @"small photos sooner. Quality is the "
+                                                    @"same. If uploads start failing, "
+                                                    @"choose fewer.")
+                                              : nil
+                  preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray *values = control == 0   ? @[ @"original", @"saver", @"quota" ]
-                      : control == 1 ? @[ @1, @2, @3, @4 ]
+                      : control == 1 ? @[ @1, @2, @3, @4, @6, @8 ]
                                      : @[ @0, @1, @2, @3, @4, @5, @6, @7, @8, @9, @10 ];
     for (id value in values) {
         NSString *title = control == 0 ? [self qualityTitle:value]
@@ -1346,22 +1366,53 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
                          [state[@"failed"] unsignedLongValue],
                          [state[@"remaining"] unsignedLongValue]];
     NSString *reason = state[@"stopReason"], *help = nil;
-    if ([state[@"active"] boolValue])
+    if ([state[@"active"] boolValue] && [state[@"waiting"] boolValue])
+        help = GSL(@"Waiting for uploads to catch up before preparing more, so the queue does "
+                   @"not fill this iPhone's storage. Keep the app open.");
+    else if ([state[@"active"] boolValue])
         help = GSL(@"Preparing originals. Keep the app open.");
     else if ([reason isEqual:@"account_changed"])
         help = GSL(@"Preparation stopped because the account changed. Reconnect and select the "
                    @"remaining items.");
-    else if ([reason isEqual:@"queue_rejected"] || [reason isEqual:@"service_unavailable"] ||
-             [reason isEqual:@"local_storage"])
+    else if ([reason isEqual:@"local_storage"])
+        help = GSL(@"Preparation stopped: not enough free space on this iPhone. Pixel keeps a "
+                   @"copy of each file until it is uploaded. Free up space, then select the "
+                   @"remaining items.");
+    else if ([reason isEqual:@"queue_rejected"] || [reason isEqual:@"service_unavailable"]) {
         help = GSL(@"Preparation stopped. Check the connection, free space and queue, then select "
                    @"the remaining items.");
-    else if (reason)
+        // A short code for support: the failed step and the queue's reason word.
+        if (state[@"rejectStep"] || state[@"rejectReason"])
+            help = [help stringByAppendingFormat:@" (%@ %@%@%@)", GSL(@"Code:"),
+                                                 state[@"rejectStep"] ?: @"-",
+                                                 state[@"rejectReason"] ? @"/" : @"",
+                                                 state[@"rejectReason"] ?: @""];
+    } else if (reason)
         help = GSL(@"Preparation stopped. Items already queued are kept.");
-    else
-        help = [state[@"failed"] unsignedIntegerValue]
-                   ? GSL(@"Some originals could not be read. Check photo access and iCloud "
-                         @"downloads, then retry the selection.")
-                   : GS_QUEUED_HELP;
+    else if (![state[@"failed"] unsignedIntegerValue])
+        help = GS_QUEUED_HELP;
+    else {
+        // Say which items were left out: empty files and refused items need no retry.
+        NSDictionary *codes = [state[@"failureCodes"] isKindOfClass:NSDictionary.class]
+                                  ? state[@"failureCodes"]
+                                  : @{};
+        NSUInteger empty = [codes[@"empty_file"] unsignedIntegerValue],
+                   refused = [codes[@"invalid_request"] unsignedIntegerValue],
+                   failed = [state[@"failed"] unsignedIntegerValue];
+        NSMutableArray *parts = [NSMutableArray array];
+        if (empty)
+            [parts addObject:[NSString stringWithFormat:GSL(@"Skipped %lu empty (0 KB) files: "
+                                                            @"Google Photos cannot store them."),
+                                                        (unsigned long)empty]];
+        if (refused)
+            [parts addObject:[NSString stringWithFormat:GSL(@"The queue refused %lu items (Code: "
+                                                            @"invalid request)."),
+                                                        (unsigned long)refused]];
+        if (failed > empty + refused || !parts.count)
+            [parts addObject:GSL(@"Some originals could not be read. Check photo access and "
+                                 @"iCloud downloads, then retry the selection.")];
+        help = [parts componentsJoinedByString:@" "];
+    }
     return [NSString stringWithFormat:@"%@\n%@", counts, help];
 }
 #pragma mark - Files (folders included)
@@ -1379,6 +1430,9 @@ static NSString *GSDurationText(NSTimeInterval seconds) {
 }
 // Google Photos accepts photos and videos; other files in a folder are skipped.
 static BOOL GSIsMediaFile(NSURL *url) {
+    // "._name.MOV" files are macOS metadata that external drives often carry, not media.
+    if ([url.lastPathComponent hasPrefix:@"._"])
+        return NO;
     UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
     return type && ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie] ||
                     [type conformsToType:UTTypeAudiovisualContent]);

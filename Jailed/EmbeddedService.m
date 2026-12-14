@@ -50,7 +50,10 @@ NSDictionary *GSEmbeddedRuntimeSnapshot(void) {
     [GSStateLock unlock];
     return snapshot;
 }
+// Reason word of the last failed core reply on the calling thread (no_space, ...).
+static _Thread_local __unsafe_unretained NSString *GSLastCoreError;
 static NSDictionary *GSCall(NSDictionary *request, const char *role) {
+    GSLastCoreError = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
     if (!data || data.length > GS_MAX_JSON)
         return nil;
@@ -61,8 +64,17 @@ static NSDictionary *GSCall(NSDictionary *request, const char *role) {
     NSData *reply = [NSData dataWithBytes:raw length:strlen(raw)];
     GunshotFree(raw);
     id parsed = [NSJSONSerialization JSONObjectWithData:reply options:0 error:nil];
-    if (![parsed isKindOfClass:NSDictionary.class] || ![parsed[@"ok"] boolValue])
+    if (![parsed isKindOfClass:NSDictionary.class] || ![parsed[@"ok"] boolValue]) {
+        id kind = [parsed isKindOfClass:NSDictionary.class] ? parsed[@"error"] : nil;
+        // Only the fixed reason words the core sends; literals live for the process.
+        for (NSString *known in @[
+                 @"no_space", @"queue_full", @"invalid_request", @"storage_error", @"permission",
+                 @"operation_failed"
+             ])
+            if ([kind isEqual:known])
+                GSLastCoreError = known;
         return nil;
+    }
     id payload = parsed[@"data"];
     if (!payload || payload == NSNull.null)
         return @{};
@@ -231,6 +243,7 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     BOOL lookup = [op isEqual:@"remote_hash"];
     NSObject *lock = [NSObject new];
     __block NSDictionary *result = nil;
+    __block NSString *coreError = nil;
     __block BOOL abandoned = NO;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_block_t work = ^{
@@ -256,9 +269,12 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
                         GSRecord(@{@"authorization" : value ? @"validated" : @"failed"});
                 }
             }
+            NSString *kind = value ? nil : GSLastCoreError;
             @synchronized(lock) {
-                if (!abandoned)
+                if (!abandoned) {
                     result = value;
+                    coreError = kind;
+                }
             }
             dispatch_semaphore_signal(done);
         }
@@ -282,13 +298,14 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     } else {
         dispatch_sync(queue, work);
     }
-    if (!result && error)
-        *error = [NSError
-            errorWithDomain:@"Gunshot"
-                       code:1
-                   userInfo:@{
-                       NSLocalizedDescriptionKey : GSL(@"Pixel request failed. Check the account, "
-                                                       @"storage and queue in this app.")
-                   }];
+    if (!result && error) {
+        NSMutableDictionary *info = [@{
+            NSLocalizedDescriptionKey : GSL(@"Pixel request failed. Check the account, "
+                                            @"storage and queue in this app.")
+        } mutableCopy];
+        if (coreError)
+            info[@"GSCoreError"] = coreError; // no_space, queue_full, invalid_request, ...
+        *error = [NSError errorWithDomain:@"Gunshot" code:1 userInfo:info];
+    }
     return result;
 }

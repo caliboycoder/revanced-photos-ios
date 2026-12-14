@@ -105,3 +105,17 @@ func (e *Engine) uploadedPage(cursor int) (any, error) {
 	}
 	return map[string]any{"items": items, "next": next}, nil
 }
+
+// backlog is how much is queued but not uploaded yet: originals copied into the
+// queue folder that still take space on the device. Imports wait while it is large.
+func (e *Engine) backlog() map[string]any {
+	items, bytes := 0, int64(0)
+	for _, j := range e.state.Jobs {
+		switch j.State {
+		case "pending", "preparing", "uploading", "committing":
+			items++
+			bytes += max(j.Total-j.Uploaded, 0)
+		}
+	}
+	return map[string]any{"items": items, "bytes": bytes}
+}

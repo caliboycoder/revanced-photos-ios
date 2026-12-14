@@ -6,6 +6,8 @@ static NSString *Identity = @"identity-A", *Account = @"a@example.com";
 static NSUInteger Queued, Exports, Fetches, MaxFetch, LiveAssets, PeakAssets;
 static BOOL FailExport, FailQueue, SwitchDuringExport, CancelDuringExport, Offline;
 static NSString *LastDirectory;
+// Backlog: report a full queue for this many requests, then an empty one.
+static NSUInteger FullBacklogReplies, BacklogRequests;
 @interface PHFetchResult ()
 @property (nonatomic, strong) NSArray *items;
 @end
@@ -62,6 +64,14 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         return @{@"selected" : Account};
     if ([request[@"op"] isEqual:@"options"])
         return @{@"quality" : @"original"};
+    if ([request[@"op"] isEqual:@"backlog"]) {
+        BacklogRequests++;
+        if (FullBacklogReplies) {
+            FullBacklogReplies--;
+            return @{@"items" : @40, @"bytes" : @0};
+        }
+        return @{@"items" : @0, @"bytes" : @0};
+    }
     assert(NO);
     return nil;
 }
@@ -93,8 +103,26 @@ NSArray *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
     }
     return @[ photo ];
 }
+NSString *const GSImportErrorDomain = @"Gunshot.Import";
+static BOOL NoSpace;
+static NSUInteger RefuseCall = NSNotFound, ImportCalls; // Refuse one item by its own reason.
+static NSString *RefuseReason;
 NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
+    if (ImportCalls++ == RefuseCall) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepFileInfo
+                                     userInfo:@{@"GSCoreError" : RefuseReason}];
+        return nil;
+    }
+    if (NoSpace) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepAppend
+                                     userInfo:@{@"GSCoreError" : @"no_space"}];
+        return nil;
+    }
     assert(!NSThread.isMainThread && [account isEqual:@"a@example.com"] &&
            [quality isEqual:@"original"]);
     assert(date.timeIntervalSince1970 == 123);
@@ -158,6 +186,26 @@ int main(void) {
         assert(Queued == before && [result[@"stopReason"] isEqual:@"queue_rejected"] &&
                [result[@"remaining"] intValue] == 2);
         FailQueue = NO;
+        // A full disk stops the batch as a storage problem, with the failed step.
+        NoSpace = YES;
+        result = Run(@[ @"0", @"1" ]);
+        assert(Queued == before && [result[@"stopReason"] isEqual:@"local_storage"] &&
+               [result[@"rejectStep"] integerValue] == GSImportStepAppend &&
+               [result[@"rejectReason"] isEqual:@"no_space"]);
+        NoSpace = NO;
+        // An empty file or an item the queue refuses fails alone; the rest still queue.
+        for (NSString *why in @[ @"empty_file", @"invalid_request" ]) {
+            RefuseReason = why;
+            ImportCalls = 0;
+            RefuseCall = 1;
+            result = Run(@[ @"0", @"1", @"2" ]);
+            assert(Queued == before + 2 && [result[@"stage"] isEqual:@"finished"] &&
+                   ![result[@"stopReason"] length] && [result[@"queued"] intValue] == 2 &&
+                   [result[@"failed"] intValue] == 1 && [result[@"remaining"] intValue] == 0 &&
+                   [result[@"failureCodes"][why] intValue] == 1 && !result[@"rejectStep"]);
+            before = Queued;
+        }
+        RefuseCall = NSNotFound;
         SwitchDuringExport = YES;
         result = Run(@[ @"0", @"1" ]);
         assert(Queued == before && [result[@"stopReason"] isEqual:@"account_changed"]);
@@ -173,6 +221,13 @@ int main(void) {
         Offline = NO;
         result = Run(@[ @"0", @"1" ]);
         assert(Queued == before + 2 && [result[@"queued"] intValue] == 2);
+        // A full queue makes the batch wait instead of copying more originals.
+        FullBacklogReplies = 2;
+        BacklogRequests = 0;
+        NSDate *started = NSDate.date;
+        result = Run(@[ @"0" ]);
+        assert(Queued == before + 3 && BacklogRequests >= 3 && -started.timeIntervalSinceNow >= 2 &&
+               ![result[@"waiting"] boolValue]);
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
               @"retry and private batch diagnostics");

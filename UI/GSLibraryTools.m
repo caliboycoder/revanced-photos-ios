@@ -40,31 +40,43 @@ static UIImage *GSPlaceholder(void) {
 }
 
 // Shows the asset's thumbnail in the cell, if the cell still shows that asset.
+static char GSThumbnailRequestKey;
 static void GSLoadThumbnail(PHCachingImageManager *manager, PHAsset *asset, UITableViewCell *cell) {
+    NSString *identifier = asset.localIdentifier;
+    // Already showing this item: a table reload must not request it again.
+    if (identifier && [cell.accessibilityIdentifier isEqual:identifier] && cell.imageView.image &&
+        cell.imageView.image != GSPlaceholder())
+        return;
+    NSNumber *previous = objc_getAssociatedObject(cell, &GSThumbnailRequestKey);
+    if (previous)
+        [manager cancelImageRequest:(PHImageRequestID)previous.intValue];
+    objc_setAssociatedObject(cell, &GSThumbnailRequestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     cell.imageView.image = GSPlaceholder();
     if (!asset)
         return;
-    NSString *identifier = asset.localIdentifier;
     cell.accessibilityIdentifier = identifier;
     PHImageRequestOptions *options = [PHImageRequestOptions new];
     options.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
     options.resizeMode = PHImageRequestOptionsResizeModeFast;
     options.networkAccessAllowed = YES;
     CGFloat side = GSThumbSide * UIScreen.mainScreen.scale;
-    [manager requestImageForAsset:asset
-                       targetSize:CGSizeMake(side, side)
-                      contentMode:PHImageContentModeAspectFill
-                          options:options
-                    resultHandler:^(UIImage *result, NSDictionary *info) {
-                        if (!result)
-                            return;
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            if ([cell.accessibilityIdentifier isEqual:identifier]) {
-                                cell.imageView.image = GSSquare(result);
-                                [cell setNeedsLayout];
-                            }
-                        });
-                    }];
+    PHImageRequestID request =
+        [manager requestImageForAsset:asset
+                           targetSize:CGSizeMake(side, side)
+                          contentMode:PHImageContentModeAspectFill
+                              options:options
+                        resultHandler:^(UIImage *result, NSDictionary *info) {
+                            if (!result)
+                                return;
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if ([cell.accessibilityIdentifier isEqual:identifier]) {
+                                    cell.imageView.image = GSSquare(result);
+                                    [cell setNeedsLayout];
+                                }
+                            });
+                        }];
+    objc_setAssociatedObject(cell, &GSThumbnailRequestKey, @(request),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static NSString *GSDateText(NSDate *date) {
@@ -372,6 +384,10 @@ static void GSWrapSectionText(UIView *view) {
     __weak GSNotBackedUpController *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        // Redraw at most twice a second: a redraw per item over thousands of items
+        // floods the main queue and restarts every visible thumbnail.
+        NSTimeInterval lastRedraw = 0;
+        NSMutableDictionary<NSString *, NSNumber *> *changed = [NSMutableDictionary dictionary];
         NSString *problem = nil;
         for (PHAsset *asset in selection) {
             @autoreleasepool {
@@ -405,12 +421,18 @@ static void GSWrapSectionText(UIView *view) {
                                      (unsigned long)checked, (unsigned long)selection.count,
                                      (unsigned long)found, (unsigned long)missing,
                                      (unsigned long)unavailable];
-                NSString *identifier = asset.localIdentifier;
+                if (status != GSLibraryStatusNone)
+                    changed[asset.localIdentifier] = @(status);
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (now - lastRedraw < 0.5 && checked < selection.count)
+                    continue;
+                lastRedraw = now;
+                NSDictionary *batch = [changed copy];
+                [changed removeAllObjects];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     GSNotBackedUpController *view = weak;
                     view.summary = line;
-                    if (status != GSLibraryStatusNone)
-                        view.statuses[identifier] = @(status);
+                    [view.statuses addEntriesFromDictionary:batch];
                     [view.tableView reloadData];
                 });
             }
@@ -704,6 +726,9 @@ static void GSWrapSectionText(UIView *view) {
     __weak GSOtherUploadsController *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        // Redraw at most twice a second: a redraw per item over thousands of items
+        // floods the main queue and restarts every visible thumbnail.
+        NSTimeInterval lastRedraw = 0;
         NSString *problem = nil;
         for (PHAsset *asset in selection) {
             @autoreleasepool {
@@ -736,8 +761,17 @@ static void GSWrapSectionText(UIView *view) {
                                      (unsigned long)checked, (unsigned long)selection.count,
                                      (unsigned long)found, (unsigned long)missing,
                                      (unsigned long)unavailable];
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+
+                if (now - lastRedraw < 0.5 && checked < selection.count)
+
+                    continue;
+
+                lastRedraw = now;
+
                 dispatch_async(dispatch_get_main_queue(), ^{
                     weak.checkLine = line;
+
                     [weak.tableView reloadData];
                 });
             }
@@ -1036,6 +1070,9 @@ static void GSWrapSectionText(UIView *view) {
     __weak GSFreeUpSpaceController *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSUInteger checked = 0, found = 0, missing = 0, unavailable = 0;
+        // Redraw at most twice a second: a redraw per item over thousands of items
+        // floods the main queue and restarts every visible thumbnail.
+        NSTimeInterval lastRedraw = 0;
         NSString *problem = nil;
         for (PHAsset *asset in selection) {
             @autoreleasepool {
@@ -1069,8 +1106,17 @@ static void GSWrapSectionText(UIView *view) {
                                      (unsigned long)checked, (unsigned long)selection.count,
                                      (unsigned long)found, (unsigned long)missing,
                                      (unsigned long)unavailable];
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+
+                if (now - lastRedraw < 0.5 && checked < selection.count)
+
+                    continue;
+
+                lastRedraw = now;
+
                 dispatch_async(dispatch_get_main_queue(), ^{
                     weak.checkLine = line;
+
                     [weak.tableView reloadData];
                 });
             }
@@ -1663,7 +1709,7 @@ static NSString *GSProblemText(NSDictionary *job) {
         NSInteger cursor = 0;
         BOOL failed = NO;
         while (cursor >= 0) {
-            NSDictionary *page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, nil);
+            NSDictionary *page = GSRequest(@{@"op" : @"problems", @"cursor" : @(cursor)}, nil);
             if (!page) {
                 failed = YES;
                 break;

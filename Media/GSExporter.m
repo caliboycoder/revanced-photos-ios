@@ -2,6 +2,7 @@
 #import "GSExporter.h"
 #import "../Shared/IPCProtocol.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <errno.h>
 
 static PHAssetResource *GSPreferredResource(NSArray<PHAssetResource *> *resources,
                                             NSArray<NSNumber *> *types) {
@@ -144,16 +145,74 @@ NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *qu
                         NSError **error) {
     return GSImportFilesForAsset(files, account, quality, date, nil, error);
 }
+// Which step of copying a file into the queue failed (GSImportErrorDomain codes), with
+// the core's reason word when it refused, so a stopped batch can say why.
+NSString *const GSImportErrorDomain = @"Gunshot.Import";
+static NSError *GSImportStepError(GSImportStep step, NSError *underlying) {
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    if (underlying)
+        info[NSUnderlyingErrorKey] = underlying;
+    NSString *core = underlying.userInfo[@"GSCoreError"];
+    if ([core isKindOfClass:NSString.class])
+        info[@"GSCoreError"] = core;
+    else if (step == GSImportStepFreeSpace ||
+             ([underlying.domain isEqual:NSCocoaErrorDomain] &&
+              underlying.code == NSFileWriteOutOfSpaceError) ||
+             ([underlying.domain isEqual:NSPOSIXErrorDomain] && underlying.code == ENOSPC))
+        info[@"GSCoreError"] = @"no_space";
+    return [NSError errorWithDomain:GSImportErrorDomain code:step userInfo:info];
+}
+// The queue keeps a full copy of each file until it is uploaded; leave room for
+// Google Photos and iOS. Available capacity includes space iOS can free.
+static const long long GSFreeSpaceMargin = 512LL * 1024 * 1024;
+static BOOL GSEnoughSpace(long long bytes) {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask]
+                         .firstObject;
+    NSNumber *free = nil;
+    if (![support getResourceValue:&free
+                            forKey:NSURLVolumeAvailableCapacityForImportantUsageKey
+                             error:nil] ||
+        ![free isKindOfClass:NSNumber.class] || free.longLongValue <= 0)
+        return YES; // Unknown: let the copy itself report a full disk.
+    return bytes + GSFreeSpaceMargin <= free.longLongValue;
+}
 NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
                                 NSDate *date, NSString *asset, NSError **error) {
     NSMutableArray *resources = [NSMutableArray array];
+    NSMutableArray<NSURL *> *nonEmpty = [NSMutableArray array];
+    long long totalBytes = 0;
     for (NSURL *u in files) {
-        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:u.path
-                                                                             error:error];
-        if (!attrs || ![attrs[NSFileType] isEqual:NSFileTypeRegular])
+        NSError *attributesError = nil;
+        NSDictionary *attrs =
+            [NSFileManager.defaultManager attributesOfItemAtPath:u.path error:&attributesError];
+        if (!attrs || ![attrs[NSFileType] isEqual:NSFileTypeRegular]) {
+            if (error)
+                *error = GSImportStepError(GSImportStepFileInfo, attributesError);
             return nil;
+        }
+        // Google cannot store an empty (0 KB) file and the queue refuses one. Leave out
+        // empty parts of an item; refuse the item only when nothing is left.
+        if ([attrs[NSFileSize] longLongValue] <= 0)
+            continue;
+        totalBytes += [attrs[NSFileSize] longLongValue];
+        [nonEmpty addObject:u];
         [resources addObject:@{@"name" : u.lastPathComponent, @"size" : attrs[NSFileSize]}];
     }
+    if (!nonEmpty.count) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepFileInfo
+                                     userInfo:@{@"GSCoreError" : @"empty_file"}];
+        return nil;
+    }
+    files = nonEmpty;
+    if (!GSEnoughSpace(totalBytes)) {
+        if (error)
+            *error = GSImportStepError(GSImportStepFreeSpace, nil);
+        return nil;
+    }
+    NSError *beginError = nil;
     NSDictionary *begin = GSRequest(
         @{
             @"op" : @"begin",
@@ -163,29 +222,36 @@ NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSSt
             @"resources" : resources,
             @"asset" : asset.length <= 255 ? (asset ?: @"") : @""
         },
-        error);
+        &beginError);
     NSString *identifier = begin[@"id"];
-    if (!identifier)
+    if (!identifier) {
+        if (error)
+            *error = GSImportStepError(GSImportStepBegin, beginError);
         return nil;
+    }
     BOOL success = NO;
     // Retain failures before each chunk's autorelease pool drains. Writing the
     // caller's autoreleasing out parameter inside that pool leaves a dangling
     // NSError during ARC writeback in the native backup worker (#70).
     NSError *failure = nil;
+    GSImportStep step = GSImportStepOpen;
     @try {
         for (NSUInteger i = 0; i < files.count; i++) {
-            NSFileHandle *f = [NSFileHandle fileHandleForReadingAtPath:files[i].path];
+            step = GSImportStepOpen;
+            NSFileHandle *f = [NSFileHandle fileHandleForReadingFromURL:files[i] error:&failure];
             if (!f)
                 return nil;
             @try {
                 unsigned long long offset = 0;
                 while (YES) {
                     @autoreleasepool {
+                        step = GSImportStepRead;
                         NSData *chunk = [f readDataUpToLength:32768 error:&failure];
                         if (!chunk)
                             return nil;
                         if (!chunk.length)
                             break;
+                        step = GSImportStepAppend;
                         if (!GSRequest(
                                 @{
                                     @"op" : @"append",
@@ -203,12 +269,13 @@ NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSSt
                 [f closeAndReturnError:nil];
             }
         }
+        step = GSImportStepSeal;
         NSDictionary *sealed = GSRequest(@{@"op" : @"seal", @"id" : identifier}, &failure);
         success = sealed != nil;
         return sealed[@"id"];
     } @finally {
         if (error)
-            *error = failure;
+            *error = success ? nil : GSImportStepError(step, failure);
         if (!success)
             GSRequest(@{@"op" : @"cancel", @"id" : identifier}, nil);
     }

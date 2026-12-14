@@ -313,5 +313,13 @@
   "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.": "%lu items were not found in Google Photos. They stay in Not backed up, ready to upload with Pixel.",
   "Check %lu new items with Google": "Check %lu new items with Google",
   "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.",
-  "No Pixel upload · not checked with Google yet": "No Pixel upload · not checked with Google yet"
+  "No Pixel upload · not checked with Google yet": "No Pixel upload · not checked with Google yet",
+  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.",
+  "Newest %lu shown. Problems lists every failed upload.": "Newest %lu shown. Problems lists every failed upload.",
+  "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.",
+  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.",
+  "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.",
+  "Code:": "Code:",
+  "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "Skipped %lu empty (0 KB) files: Google Photos cannot store them.",
+  "The queue refused %lu items (Code: invalid request).": "The queue refused %lu items (Code: invalid request)."
 }

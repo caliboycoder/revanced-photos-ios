@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"syscall"
+	"time"
 )
 
 // AssetPage is the number of jobs per "assets" page; it keeps replies under MaxMessage.
@@ -18,7 +20,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "remote_hash":
+	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -49,15 +51,34 @@ func (e *Engine) HandleJSON(b []byte, role string) []byte {
 		return response(nil, errors.New("engine stopped"))
 	}
 	if e.fault {
-		return response(nil, errors.New("storage error; restart after checking free space"))
+		return response(nil, errStorage)
 	}
 	data, err := e.handle(r, role)
 	return response(data, err)
 }
+
+// errorKind is the reason sent with a failed reply: a fixed word, never a path,
+// account or file name, so the app can say what went wrong (for example no space).
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return "no_space"
+	case errors.Is(err, errQueueFull):
+		return "queue_full"
+	case errors.Is(err, errRequest):
+		return "invalid_request"
+	case errors.Is(err, errStorage):
+		return "storage_error"
+	case errors.Is(err, os.ErrPermission):
+		return "permission"
+	default:
+		return "operation_failed"
+	}
+}
 func response(data any, err error) []byte {
 	var v any
 	if err != nil {
-		v = map[string]any{"ok": false, "error": "operation_failed"}
+		v = map[string]any{"ok": false, "error": errorKind(err)}
 	} else {
 		v = map[string]any{"ok": true, "data": data}
 	}
@@ -117,6 +138,14 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		return e.assetPage(r.Cursor)
 	case "uploaded":
 		return e.uploadedPage(r.Cursor)
+	case "backlog":
+		return e.backlog(), nil
+	case "queue_stats":
+		return e.queueStats(time.Now()), nil
+	case "recent":
+		return e.recentPage(r.Cursor)
+	case "problems":
+		return e.problemsPage(r.Cursor)
 	case "accounts", "account_native", "native_bearer", "native_bearer_clear", "account_add", "account_remove", "account_select":
 		return e.accounts(r)
 	case "begin":
