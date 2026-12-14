@@ -321,5 +321,6 @@
   "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.",
   "Code:": "Code:",
   "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "Skipped %lu empty (0 KB) files: Google Photos cannot store them.",
-  "The queue refused %lu items (Code: invalid request).": "The queue refused %lu items (Code: invalid request)."
+  "The queue refused %lu items (Code: invalid request).": "The queue refused %lu items (Code: invalid request).",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "Locked Folder items stay private and are not uploaded by Pixel."
 }

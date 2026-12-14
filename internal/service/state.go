@@ -83,6 +83,19 @@ func validateState(s State) error {
 	return nil
 }
 
+// allPartsCommitted returns the first part's media key when every resource of a
+// multi-part (RAW+JPEG) job has a recorded commit, or "".
+func allPartsCommitted(j *Job) string {
+	if len(j.Resources) < 2 || len(j.Parts) == 0 {
+		return ""
+	}
+	for _, r := range j.Resources {
+		if j.Parts[r.Name] == "" {
+			return ""
+		}
+	}
+	return j.Parts[j.Resources[0].Name]
+}
 func unfinishedJobs(jobs []*Job) int {
 	count := 0
 	for _, j := range jobs {

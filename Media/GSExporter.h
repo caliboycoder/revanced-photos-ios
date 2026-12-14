@@ -22,3 +22,8 @@ typedef NS_ENUM(NSInteger, GSImportStep) {
 FOUNDATION_EXPORT NSString *const GSImportErrorDomain;
 // Picks the resource GSExportAsset writes for the asset's current rendition.
 PHAssetResource *GSPrimaryResource(PHAsset *asset);
+// A still photo whose only original is RAW (ProRAW DNG without a JPEG/HEIC companion).
+BOOL GSAssetIsRAWOnly(PHAsset *asset);
+// PhotoKit's current rendered image data of a still, non-Live photo (what Google Photos
+// fingerprints), or nil. type receives its uniform type identifier. Worker threads only.
+NSData *GSRenderedImageData(PHAsset *asset, BOOL allowNetwork, NSString **type);

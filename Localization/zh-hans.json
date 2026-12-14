@@ -321,5 +321,6 @@
   "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "准备已停止：这部 iPhone 的可用空间不足。Pixel 会在上传完成前保留每个文件的副本。请释放空间，然后选择剩余项目。",
   "Code:": "代码：",
   "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "已跳过 %lu 个空文件（0 KB）：Google 相册无法存储空文件。",
-  "The queue refused %lu items (Code: invalid request).": "队列拒绝了 %lu 个项目（代码：invalid request）。"
+  "The queue refused %lu items (Code: invalid request).": "队列拒绝了 %lu 个项目（代码：invalid request）。",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "带锁文件夹中的项目会保持私密，Pixel 不会上传它们。"
 }

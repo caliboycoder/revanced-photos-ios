@@ -321,5 +321,6 @@
   "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "準備を停止しました：この iPhone の空き容量が不足しています。Pixel はアップロードが終わるまで各ファイルのコピーを保持します。空き容量を増やしてから、残りの項目を選択してください。",
   "Code:": "コード：",
   "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "空のファイル（0 KB）%lu 件をスキップしました。Google フォトには保存できません。",
-  "The queue refused %lu items (Code: invalid request).": "キューが %lu 件を受け付けませんでした（コード: invalid request）。"
+  "The queue refused %lu items (Code: invalid request).": "キューが %lu 件を受け付けませんでした（コード: invalid request）。",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "ロックされたフォルダのアイテムは非公開のまま保持され、Pixel ではアップロードされません。"
 }

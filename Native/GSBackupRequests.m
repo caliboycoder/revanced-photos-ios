@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <math.h>
+#include <CommonCrypto/CommonDigest.h>
 
 // Audited manual/automatic backup: Go commits, then native lookup confirms the
 // remote item. Block native payload fallback; report success only after lookup.
@@ -23,6 +24,10 @@
 // SSO userID string; native request credentials.accountID is a separate object.
 @property (nonatomic, copy) NSString *identityIdentifier;
 @property (nonatomic, copy) NSString *localID;
+// SHA-1 of every uploaded file, compared with the native existence fingerprint.
+@property (atomic, copy) NSArray<NSString *> *sha1s;
+@property (nonatomic, strong) PHAsset *asset;
+@property (atomic, copy) NSString *uploadKey;
 @end
 @implementation GSBackupTransfer
 @end
@@ -39,6 +44,215 @@ static void GSCount(NSString *key) {
         GSCounts[key] = @([GSCounts[key] unsignedIntegerValue] + 1);
     }
 }
+// A finished upload is remembered per destination, quality and asset revision (PhotoKit
+// identifier + modification date), so a rescan of an item Google Photos does not
+// recognise (ProRAW) neither exports nor uploads it again. Entries: r revision, j job,
+// s SHA-1s of the uploaded files, v 2 when the rendered image was included, x rendered
+// re-exports used, stale when the next rescan must export again. Kept in a file with
+// coalesced writes: a large library finishes thousands of uploads in a row.
+static const NSUInteger GSUploadedAssetsLimit = 20000;
+static NSMutableDictionary<NSString *, NSDictionary *> *GSUploadedAssets;
+static NSURL *GSUploadedAssetsURL;
+static BOOL GSUploadedAssetsWriteScheduled;
+static void GSLoadUploadedAssets(void) {
+    // Called with GSLock held.
+    if (GSUploadedAssets)
+        return;
+    if (!GSUploadedAssetsURL) {
+        NSURL *support =
+            [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                 inDomains:NSUserDomainMask]
+                .firstObject;
+        NSURL *folder = [support URLByAppendingPathComponent:@"GoToHP" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:folder
+                               withIntermediateDirectories:YES
+                                                attributes:@{
+                                                    NSFilePosixPermissions : @0700
+                                                }
+                                                     error:nil];
+        GSUploadedAssetsURL = [folder URLByAppendingPathComponent:@"uploaded-assets.plist"];
+    }
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfURL:GSUploadedAssetsURL];
+    GSUploadedAssets = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy]
+                                                                : [NSMutableDictionary dictionary];
+}
+static void GSWriteUploadedAssets(void) {
+    NSDictionary *copy;
+    NSURL *url;
+    @synchronized(GSLock) {
+        GSUploadedAssetsWriteScheduled = NO;
+        copy = [GSUploadedAssets copy];
+        url = GSUploadedAssetsURL;
+    }
+    NSData *data =
+        copy ? [NSPropertyListSerialization dataWithPropertyList:copy
+                                                          format:NSPropertyListBinaryFormat_v1_0
+                                                         options:0
+                                                           error:nil]
+             : nil;
+    if (data && url)
+        [data writeToURL:url
+                 options:NSDataWritingAtomic |
+                         NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
+                   error:nil];
+}
+static NSDictionary *GSUploadedAsset(NSString *key) {
+    @synchronized(GSLock) {
+        GSLoadUploadedAssets();
+        id entry = GSUploadedAssets[key];
+        return [entry isKindOfClass:NSDictionary.class] ? entry : nil;
+    }
+}
+static void GSRememberUploadedAsset(NSString *key, NSDictionary *entry) {
+    if (!key)
+        return;
+    @synchronized(GSLock) {
+        GSLoadUploadedAssets();
+        if (entry && !GSUploadedAssets[key] && GSUploadedAssets.count >= GSUploadedAssetsLimit)
+            [GSUploadedAssets removeObjectForKey:GSUploadedAssets.allKeys.firstObject];
+        if (entry)
+            GSUploadedAssets[key] = entry;
+        else
+            [GSUploadedAssets removeObjectForKey:key];
+        if (GSUploadedAssetsWriteScheduled)
+            return;
+        GSUploadedAssetsWriteScheduled = YES;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                       GSWriteUploadedAssets();
+                   });
+}
+// Test fixtures keep the store in a scratch file and can read or seed entries.
+void GSBackupRequestsUseUploadedAssetsFile(NSURL *url) {
+    @synchronized(GSLock) {
+        GSUploadedAssetsURL = url;
+        GSUploadedAssets = nil;
+    }
+}
+NSDictionary *GSBackupRequestsUploadedAsset(NSString *key) {
+    return GSUploadedAsset(key);
+}
+void GSBackupRequestsSetUploadedAsset(NSString *key, NSDictionary *entry) {
+    GSRememberUploadedAsset(key, entry);
+}
+// Google Photos fingerprinted the rendered image, not what was uploaded: let the next
+// rescan export once more (the exporter now sends the rendered bytes). One retry per
+// asset revision, so a persistent mismatch cannot loop uploads.
+static void GSMarkUploadStale(NSString *key) {
+    NSDictionary *entry = key ? GSUploadedAsset(key) : nil;
+    if (!entry || [entry[@"stale"] boolValue])
+        return;
+    if ([entry[@"x"] integerValue] >= 1) {
+        GSCount(@"renderedRetryExhausted");
+        return;
+    }
+    NSMutableDictionary *stale = [entry mutableCopy];
+    stale[@"stale"] = @YES;
+    stale[@"x"] = @([entry[@"x"] integerValue] + 1);
+    GSRememberUploadedAsset(key, stale);
+    GSCount(@"renderedRetryScheduled");
+}
+static NSString *GSHex(const unsigned char *digest) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// Google Photos fingerprints are SHA-1 digests; CommonCrypto marks SHA-1 as insecure
+// for signatures, which is not how it is used here.
+static NSString *GSFileSHA1(NSURL *url) {
+    NSInputStream *input = [NSInputStream inputStreamWithURL:url];
+    [input open];
+    if (input.streamStatus != NSStreamStatusOpen)
+        return nil;
+    CC_SHA1_CTX context;
+    CC_SHA1_Init(&context);
+    uint8_t buffer[65536];
+    NSInteger count;
+    while ((count = [input read:buffer maxLength:sizeof buffer]) > 0)
+        CC_SHA1_Update(&context, buffer, (CC_LONG)count);
+    [input close];
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1_Final(digest, &context);
+    return count < 0 ? nil : GSHex(digest);
+}
+static NSString *GSDataSHA1(NSData *data) {
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(data.bytes, (CC_LONG)data.length, digest);
+    return GSHex(digest);
+}
+#pragma clang diagnostic pop
+// Diagnostics only: which bytes does Google Photos fingerprint for an item that Pixel
+// uploaded? Counts are recorded, never hashes, names or identifiers.
+static NSString *GSFingerprintHex(id fingerprint) {
+    for (NSUInteger depth = 0; fingerprint && depth < 2; depth++) {
+        if (GSPhotosObjectHasMethod(fingerprint, @"sha1HexDigest", "@16@0:8")) {
+            id hex = GSPhotosGetObject(fingerprint, @"sha1HexDigest");
+            return [hex isKindOfClass:NSString.class] ? [hex lowercaseString] : nil;
+        }
+        fingerprint = GSPhotosGetObject(fingerprint, @"fingerprint");
+    }
+    return nil;
+}
+static void GSHashRendered(PHAsset *asset, NSInteger version, void (^done)(NSString *)) {
+    Class managerClass = NSClassFromString(@"PHImageManager"),
+          optionsClass = NSClassFromString(@"PHImageRequestOptions");
+    SEL request = NSSelectorFromString(@"requestImageDataAndOrientationForAsset:options:"
+                                       @"resultHandler:");
+    id manager =
+        [managerClass respondsToSelector:NSSelectorFromString(@"defaultManager")]
+            ? ((id(*)(id, SEL))objc_msgSend)(managerClass, NSSelectorFromString(@"defaultManager"))
+            : nil;
+    if (!asset || !optionsClass || ![manager respondsToSelector:request]) {
+        done(nil);
+        return;
+    }
+    id options = [optionsClass new];
+    [options setValue:@(version) forKey:@"version"];
+    [options setValue:@1 forKey:@"deliveryMode"]; // High quality: the full image data.
+    [options setValue:@NO forKey:@"networkAccessAllowed"];
+    void (^handler)(NSData *, NSString *, uint32_t, NSDictionary *) =
+        ^(NSData *data, NSString *uti, uint32_t orientation, NSDictionary *info) {
+            done(data.length ? GSDataSHA1(data) : nil);
+        };
+    ((int32_t(*)(id, SEL, id, id, id))objc_msgSend)(manager, request, asset, options, handler);
+}
+static void GSRecordFingerprint(id request, id fingerprint) {
+    GSBackupTransfer *transfer = objc_getAssociatedObject(request, &GSTransferKey);
+    if (!transfer.reconciling)
+        return;
+    NSString *hex = GSFingerprintHex(fingerprint);
+    NSArray *uploaded = transfer.sha1s;
+    if (!hex.length || !uploaded.count) {
+        GSCount(hex.length ? @"fingerprintUploadUnknown" : @"fingerprintUnreadable");
+        return;
+    }
+    if ([uploaded containsObject:hex]) {
+        GSCount(@"fingerprintMatchesUpload");
+        return;
+    }
+    GSCount(@"fingerprintDiffersFromUpload");
+    PHAsset *asset = transfer.asset;
+    NSString *key = transfer.uploadKey;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        // PHImageRequestOptionsVersionCurrent = 0, Original = 2.
+        GSHashRendered(asset, 0, ^(NSString *current) {
+            if ([current isEqual:hex]) {
+                GSCount(@"fingerprintMatchesRenderedCurrent");
+                GSMarkUploadStale(key);
+                return;
+            }
+            GSHashRendered(asset, 2, ^(NSString *original) {
+                GSCount([original isEqual:hex] ? @"fingerprintMatchesRenderedOriginal"
+                        : current || original  ? @"fingerprintMatchesNothing"
+                                               : @"fingerprintRenderedUnavailable");
+            });
+        });
+    });
+}
 BOOL GSBackupRequestsAvailable(void) {
     return GSInstalled;
 }
@@ -54,14 +268,16 @@ NSDictionary *GSBackupRequestsSnapshot(void) {
         return d;
     }
 }
+// Locked Folder requests fail with this code: they stay private and on the device.
+static const NSInteger GSLockedFolderCode = 6;
 static void GSFail(id request, NSInteger code) {
-    NSError *error = [NSError
-        errorWithDomain:@"GoToHP.Backup"
-                   code:code
-               userInfo:@{
-                   NSLocalizedDescriptionKey : GSL(
-                       @"Check the Pixel queue for details. Native upload has not been used.")
-               }];
+    NSString *reason =
+        code == GSLockedFolderCode
+            ? GSL(@"Locked Folder items stay private and are not uploaded by Pixel.")
+            : GSL(@"Check the Pixel queue for details. Native upload has not been used.");
+    NSError *error = [NSError errorWithDomain:@"GoToHP.Backup"
+                                         code:code
+                                     userInfo:@{NSLocalizedDescriptionKey : reason}];
     if (GSPhotosCompletionForClass(object_getClass(request)) == GSPhotosCompletionCode)
         // The legacy native API constructs an NSError from a numeric failure code.
         ((void (*)(id, SEL, BOOL, id, NSInteger))objc_msgSend)(
@@ -106,6 +322,22 @@ static BOOL GSStillAuthorized(GSBackupTransfer *transfer) {
            [GSNativeRoutingAccount() isEqual:transfer.account] &&
            GSNativeIdentityMatches(transfer.identityIdentifier);
 }
+// Locked Folder media lives in Google Photos' encrypted store, not PhotoKit. Pixel
+// cannot commit into the server-side Locked Folder and must never publish it to the
+// main library, so it is reported distinctly instead of "unsupported".
+static BOOL GSIsLockedFolderRequest(id request) {
+    Class locked = NSClassFromString(@"PHSLockedLocalAsset");
+    // Locked Live Photo components report to their parent locked request.
+    for (NSUInteger depth = 0; request && depth < 3; depth++) {
+        for (Class c = object_getClass(request); c; c = class_getSuperclass(c))
+            if ([NSStringFromClass(c) hasPrefix:@"PHSLockedPhoto"])
+                return YES;
+        if (locked && [GSPhotosGetObject(request, @"asset") isKindOfClass:locked])
+            return YES;
+        request = GSPhotosGetObject(request, @"delegate");
+    }
+    return NO;
+}
 static void GSReportProgress(id request, GSBackupTransfer *transfer, NSDictionary *state) {
     NSNumber *uploaded = state[@"uploaded"], *total = state[@"total"];
     if (![uploaded isKindOfClass:NSNumber.class] || ![total isKindOfClass:NSNumber.class] ||
@@ -142,6 +374,11 @@ static void GSStart(id request, SEL selector, IMP original) {
         ((void (*)(id, SEL))original)(request, selector);
         return;
     }
+    if (GSIsLockedFolderRequest(request)) {
+        GSCount(@"lockedFolderSkipped");
+        GSFail(request, GSLockedFolderCode);
+        return;
+    }
     PHAsset *asset = GSPhotosGetObject(request, @"asset");
     // Export the PHAsset original, not a compressed GMUUploadAsset.
     if (![asset isKindOfClass:PHAsset.class]) {
@@ -159,8 +396,11 @@ static void GSStart(id request, SEL selector, IMP original) {
     }
     GSBackupTransfer *transfer = [GSBackupTransfer new];
     transfer.localID = asset.localIdentifier;
+    transfer.asset = asset;
     objc_setAssociatedObject(request, &GSTransferKey, transfer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     GSCount(@"intercepted");
+    if (asset.mediaType == PHAssetMediaTypeVideo)
+        GSCount(@"videoIntercepted");
     dispatch_async(dispatch_get_main_queue(), ^{
         NSDictionary *account = GSNativeAccountSummary();
         NSString *destination = GSNativeRoutingAccount();
@@ -224,29 +464,89 @@ static void GSStart(id request, SEL selector, IMP original) {
                     GSCount(@"authorizationChanged");
                 error = [NSError errorWithDomain:@"GoToHP.Backup" code:2 userInfo:nil];
             }
-            NSURL *directory =
-                [NSURL fileURLWithPath:[NSTemporaryDirectory()
-                                           stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
-                           isDirectory:YES];
-            NSArray *files = nil;
-            if (!error && [NSFileManager.defaultManager createDirectoryAtURL:directory
-                                                 withIntermediateDirectories:YES
-                                                                  attributes:@{
-                                                                      NSFilePosixPermissions : @0700
-                                                                  }
-                                                                       error:&error])
-                files = GSExportAsset(asset, directory, &error);
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                authorized = GSStillAuthorized(transfer);
-            });
-            if (files && !authorized && !transfer.cancelled)
-                GSCount(@"authorizationChanged");
-            NSString *job =
-                (authorized && files)
-                    ? GSImportFilesForAsset(files, destination, options[@"quality"] ?: @"original",
-                                            asset.creationDate, asset.localIdentifier, &error)
-                    : nil;
-            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+            NSString *quality = options[@"quality"] ?: @"original";
+            NSString *uploadKey =
+                [NSString stringWithFormat:@"%@\n%@\n%@", destination, quality, transfer.localID];
+            transfer.uploadKey = uploadKey;
+            NSNumber *revision = asset.modificationDate
+                                     ? @(floor(asset.modificationDate.timeIntervalSince1970))
+                                     : nil;
+            NSString *job = nil;
+            NSArray *uploadedSHA1s = nil;
+            NSString *uploadedJob = nil;
+            NSNumber *retries = nil;
+            NSDictionary *known =
+                !error && authorized && revision ? GSUploadedAsset(uploadKey) : nil;
+            if (known) {
+                NSDictionary *state =
+                    [known[@"r"] isEqual:revision] && [known[@"j"] isKindOfClass:NSString.class]
+                        ? GSRequest(@{@"op" : @"job", @"id" : known[@"j"]}, nil)
+                        : nil;
+                NSArray *knownSHA1s = [known[@"s"] isKindOfClass:NSArray.class] ? known[@"s"] : nil;
+                BOOL finished =
+                    [state[@"state"] isEqual:@"completed"] && [state[@"mediaKey"] length];
+                retries = state ? known[@"x"] : nil; // A new revision starts a new bound.
+                if (finished && [known[@"stale"] boolValue]) {
+                    // Fingerprinted by its rendered image: export again and send only the
+                    // bytes not already uploaded.
+                    uploadedSHA1s = knownSHA1s;
+                    uploadedJob = known[@"j"];
+                    GSCount(@"renderedReexported");
+                } else if (finished && ![known[@"v"] isEqual:@2] && GSAssetIsRAWOnly(asset)) {
+                    // Uploaded before the rendered image was added: keep that DNG and send
+                    // only the rendered image Google Photos fingerprints.
+                    uploadedSHA1s = knownSHA1s;
+                    uploadedJob = known[@"j"];
+                    GSCount(@"renderedAddedToRAW");
+                } else if (finished) {
+                    job = known[@"j"];
+                    transfer.sha1s = knownSHA1s;
+                    GSCount(@"reusedUpload");
+                } else {
+                    GSRememberUploadedAsset(uploadKey, nil); // Edited, cleared or not finished.
+                }
+            }
+            BOOL reused = job != nil, renderedMissing = NO;
+            if (!reused) {
+                NSURL *directory = [NSURL
+                    fileURLWithPath:[NSTemporaryDirectory()
+                                        stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
+                        isDirectory:YES];
+                NSArray *files = nil;
+                if (!error &&
+                    [NSFileManager.defaultManager createDirectoryAtURL:directory
+                                           withIntermediateDirectories:YES
+                                                            attributes:@{
+                                                                NSFilePosixPermissions : @0700
+                                                            }
+                                                                 error:&error])
+                    files = GSExportAsset(asset, directory, &error);
+                dispatch_sync(dispatch_get_main_queue(), ^{
+                    authorized = GSStillAuthorized(transfer);
+                });
+                if (files && !authorized && !transfer.cancelled)
+                    GSCount(@"authorizationChanged");
+                if (authorized && files) {
+                    NSMutableArray *hashes = [NSMutableArray array],
+                                   *pending = [NSMutableArray array];
+                    for (NSURL *file in files) {
+                        NSString *hash = GSFileSHA1(file);
+                        if (hash)
+                            [hashes addObject:hash];
+                        if (!hash || ![uploadedSHA1s containsObject:hash])
+                            [pending addObject:file]; // Skip a component already uploaded.
+                    }
+                    transfer.sha1s = hashes;
+                    // A ProRAW export without its rendered image (the rendering failed) is
+                    // not remembered as final, so a later rescan adds the rendered image.
+                    renderedMissing = files.count == 1 && GSAssetIsRAWOnly(asset);
+                    job = pending.count ? GSImportFilesForAsset(pending, destination, quality,
+                                                                asset.creationDate,
+                                                                asset.localIdentifier, &error)
+                                        : uploadedJob; // Every component is already uploaded.
+                }
+                [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+            }
             transfer.jobID = job;
             if (job && transfer.cancelled && transfer.cancelGo)
                 GSRequest(@{@"op" : @"cancel", @"id" : job}, nil);
@@ -263,6 +563,17 @@ static void GSStart(id request, SEL selector, IMP original) {
                     NSString *phase = state[@"state"];
                     if ([phase isEqual:@"completed"]) {
                         completed = [state[@"mediaKey"] length] > 0;
+                        if (completed && !reused && revision) {
+                            NSMutableDictionary *entry =
+                                [@{@"r" : revision,
+                                   @"j" : job,
+                                   @"s" : transfer.sha1s ?: @[]} mutableCopy];
+                            if (!renderedMissing)
+                                entry[@"v"] = @2;
+                            if (retries)
+                                entry[@"x"] = retries; // Keep the one-retry bound.
+                            GSRememberUploadedAsset(uploadKey, entry);
+                        }
                         break;
                     }
                     if ([phase isEqual:@"failed"] || [phase isEqual:@"cancelled"])
@@ -421,6 +732,8 @@ static BOOL GSBlockNative(void) {
 static void GSGuard(id request, SEL selector, IMP original) {
     if (GSBlockNative() || objc_getAssociatedObject(request, &GSTransferKey)) {
         GSCount(@"nativePayloadBlocked");
+        if (!objc_getAssociatedObject(request, &GSTransferKey))
+            GSCount(@"nativeBlockedWithoutHandoff"); // Never reached Pixel.
         GSFail(request, 4);
         return;
     }
@@ -469,6 +782,8 @@ static void GSBindBackground(Class c) {
     GSReplace(c, upload, imp_implementationWithBlock(^(id request, id fingerprint) {
                   if (GSBlockNative() || objc_getAssociatedObject(request, &GSTransferKey)) {
                       GSCount(@"nativePayloadBlocked");
+                      if (!objc_getAssociatedObject(request, &GSTransferKey))
+                          GSCount(@"nativeBlockedWithoutHandoff");
                       GSFail(request, 4);
                       return;
                   }
@@ -495,6 +810,7 @@ static void GSBindScotty(void) {
                           return;
                       }
                       GSCount(@"nativePayloadBlocked");
+                      GSCount(@"scottyBlocked"); // Scotty upload with no request context.
                       if (released)
                           ((void (^)(void))released)();
                       if (done)
@@ -516,10 +832,22 @@ static void GSBindScotty(void) {
                           return;
                       }
                       GSCount(@"nativePayloadBlocked");
+                      GSCount(@"scottyBlocked"); // Scotty upload with no request context.
                       if (done)
                           done(nil, [NSError errorWithDomain:@"GoToHP.Backup" code:4 userInfo:nil]);
                   }));
     }
+}
+static void GSBindFingerprint(Class c, NSString *name) {
+    SEL s = NSSelectorFromString(name);
+    if (!c || !GSPhotosHasMethod(c, name, "v32@0:8@16@24"))
+        return;
+    IMP old = method_getImplementation(class_getInstanceMethod(c, s));
+    GSReplace(c, s, imp_implementationWithBlock(^(id request, id fingerprint, id error) {
+                  if (!error)
+                      GSRecordFingerprint(request, fingerprint);
+                  ((void (*)(id, SEL, id, id))old)(request, s, fingerprint, error);
+              }));
 }
 void GSInstallBackupRequests(void) {
     if (GSInstalled || !GSIsGooglePhotos() || !GSPhotosHostSupported())
@@ -574,5 +902,9 @@ void GSInstallBackupRequests(void) {
                   }));
     }
     GSBindScotty();
+    // Diagnostics: compare Google Photos' existence fingerprint with what was uploaded.
+    GSBindFingerprint(asset, @"fingerprintDidComplete:error:");
+    GSBindFingerprint(NSClassFromString(@"GMUBackgroundAssetUploadRequest"),
+                      @"didReceiveFingerprint:error:");
     GSInstalled = YES;
 }

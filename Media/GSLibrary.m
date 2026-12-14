@@ -231,6 +231,17 @@ GSLibraryStatus GSStatusForAsset(PHAsset *asset, GSHistoryIndex *history) {
     return audited;
 }
 
+static NSString *GSHexDigest(const unsigned char *digest) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+static NSString *GSHexSHA1(NSData *data) {
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(data.bytes, (CC_LONG)data.length, digest);
+    return GSHexDigest(digest);
+}
 // SHA-1 of one resource's bytes, streamed without writing a file.
 static NSString *GSHashResource(PHAssetResource *resource, BOOL allowNetwork,
                                 BOOL (^cancelled)(void), NSError **error) {
@@ -281,10 +292,7 @@ static NSString *GSHashResource(PHAssetResource *resource, BOOL allowNetwork,
     }
     unsigned char digest[CC_SHA1_DIGEST_LENGTH];
     CC_SHA1_Final(digest, &context);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
-    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++)
-        [hex appendFormat:@"%02x", digest[i]];
-    return hex;
+    return GSHexDigest(digest);
 }
 
 GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL allowNetwork, BOOL (^cancelled)(void),
@@ -314,17 +322,31 @@ GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL allowNetwork, BOOL (
                                      }];
         return GSLibraryStatusNone;
     }
-    for (PHAssetResource *resource in candidates) {
+    NSMutableSet<NSString *> *checked = [NSMutableSet set];
+    // The last candidate is PhotoKit's current rendering: Pixel uploads that for edited
+    // or imported photos whose stored file differs, and so does Google Photos' backup.
+    for (NSUInteger index = 0; index <= candidates.count; index++) {
         @autoreleasepool {
             if (cancelled && cancelled())
                 return GSLibraryStatusNone;
             NSError *failure = nil;
-            NSString *hash = GSHashResource(resource, allowNetwork, cancelled, &failure);
-            if (!hash) {
-                if (error)
-                    *error = failure;
-                return GSLibraryStatusNone;
+            NSString *hash = nil;
+            if (index < candidates.count) {
+                hash = GSHashResource(candidates[index], allowNetwork, cancelled, &failure);
+                if (!hash) {
+                    if (error)
+                        *error = failure;
+                    return GSLibraryStatusNone;
+                }
+            } else {
+                NSData *rendered = GSRenderedImageData(asset, allowNetwork, NULL);
+                if (!rendered)
+                    break; // Videos, Live Photos, or no rendering: the files decide.
+                hash = GSHexSHA1(rendered);
             }
+            if ([checked containsObject:hash])
+                continue; // The rendering is the stored file: already asked.
+            [checked addObject:hash];
             NSDictionary *reply = GSRequest(@{@"op" : @"remote_hash", @"hash" : hash}, &failure);
             if (!reply) {
                 if (error)
