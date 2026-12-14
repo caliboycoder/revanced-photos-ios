@@ -314,5 +314,8 @@
   "Check %lu new items with Google": "用 Google 检查 %lu 个新项目",
   "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "没有通过 Pixel 上传且从未检查过的照片和视频，例如 Google 相册自身备份的新项目。将按精确指纹查找此 iPhone 上的每个项目，不会上传任何内容。找到的项目会添加到这里。",
   "No Pixel upload · not checked with Google yet": "未通过 Pixel 上传 · 尚未用 Google 检查",
-  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "正在等待上传跟上后再准备更多项目，以免队列占满这部 iPhone 的存储空间。请保持应用打开。"
+  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "正在等待上传跟上后再准备更多项目，以免队列占满这部 iPhone 的存储空间。请保持应用打开。",
+  "Newest %lu shown. Problems lists every failed upload.": "显示最新的 %lu 项。“问题”中列出所有失败的上传。",
+  "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "同时上传更多项目可更快完成大量小照片。画质不变。如果上传开始失败，请选择更少的数量。",
+  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "来自“文件”的照片和视频，包括整个文件夹。在 LiveContainer 中使用外接驱动器时，如果“打开”没有反应，请在 LiveContainer 中为 Google 相册打开 Fix File Picker。"
 }

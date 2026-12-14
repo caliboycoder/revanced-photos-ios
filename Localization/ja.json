@@ -314,5 +314,8 @@
   "Check %lu new items with Google": "新しい %lu 件を Google で確認",
   "Photos and videos with no Pixel upload that were never checked, for example new ones from Google Photos' own backup. Each item on this iPhone is looked up by its exact fingerprint; nothing is uploaded. Items found are added here.": "Pixel でアップロードされておらず、まだ確認していない写真と動画です（Google フォト自体のバックアップで新しく追加されたものなど）。この iPhone 上の各項目を正確なフィンガープリントで照合します。何もアップロードされません。見つかった項目はここに追加されます。",
   "No Pixel upload · not checked with Google yet": "Pixel でのアップロードなし · まだ Google で未確認",
-  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "この iPhone のストレージがキューでいっぱいにならないよう、アップロードが追いつくのを待ってから次を準備します。アプリを開いたままにしてください。"
+  "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "この iPhone のストレージがキューでいっぱいにならないよう、アップロードが追いつくのを待ってから次を準備します。アプリを開いたままにしてください。",
+  "Newest %lu shown. Problems lists every failed upload.": "新しい %lu 件を表示しています。失敗したアップロードはすべて「問題」に表示されます。",
+  "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "同時アップロード数を増やすと、多数の小さな写真が早く終わります。画質は変わりません。アップロードが失敗し始めたら、数を減らしてください。",
+  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "ファイルから写真と動画を選びます（フォルダごとも可）。LiveContainer で外部ドライブを使う場合、「開く」が反応しないときは LiveContainer の Google フォトの設定で Fix File Picker をオンにしてください。"
 }

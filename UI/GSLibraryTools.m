@@ -1709,7 +1709,7 @@ static NSString *GSProblemText(NSDictionary *job) {
         NSInteger cursor = 0;
         BOOL failed = NO;
         while (cursor >= 0) {
-            NSDictionary *page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, nil);
+            NSDictionary *page = GSRequest(@{@"op" : @"problems", @"cursor" : @(cursor)}, nil);
             if (!page) {
                 failed = YES;
                 break;

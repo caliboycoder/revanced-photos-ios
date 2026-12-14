@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
 )
 
 // AssetPage is the number of jobs per "assets" page; it keeps replies under MaxMessage.
@@ -18,7 +19,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "remote_hash":
+	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -119,6 +120,12 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		return e.uploadedPage(r.Cursor)
 	case "backlog":
 		return e.backlog(), nil
+	case "queue_stats":
+		return e.queueStats(time.Now()), nil
+	case "recent":
+		return e.recentPage(r.Cursor)
+	case "problems":
+		return e.problemsPage(r.Cursor)
 	case "accounts", "account_native", "native_bearer", "native_bearer_clear", "account_add", "account_remove", "account_select":
 		return e.accounts(r)
 	case "begin":

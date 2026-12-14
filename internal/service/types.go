@@ -7,6 +7,9 @@ import (
 
 const MaxMessage = 60000
 const MaxChunk = 32768
+
+// MaxConcurrent caps parallel uploads; each one is a separate HTTPS upload of one item.
+const MaxConcurrent = 8
 const MaxJobs = 10000 // Unfinished jobs only; completed/cancelled history preserves deduplication.
 
 type Resource struct {
@@ -26,7 +29,7 @@ func defaults() Options {
 	return Options{Quality: "original", Concurrent: 1, Retries: 3, WiFiOnly: true}
 }
 func (o Options) valid() bool {
-	return validQuality(o.Quality) && o.Concurrent >= 1 && o.Concurrent <= 4 && o.Retries >= 0 && o.Retries <= 10
+	return validQuality(o.Quality) && o.Concurrent >= 1 && o.Concurrent <= MaxConcurrent && o.Retries >= 0 && o.Retries <= 10
 }
 func validQuality(q string) bool { return q == "original" || q == "saver" || q == "quota" }
 

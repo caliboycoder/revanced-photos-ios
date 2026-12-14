@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -318,5 +319,99 @@ func TestBacklogCountsUnfinishedBytes(t *testing.T) {
 	}
 	if out.Data.Items != 2 || out.Data.Bytes != 3+6 {
 		t.Fatalf("backlog = %+v, want 2 items, 9 bytes", out.Data)
+	}
+}
+
+func TestQueueStatsAndRecentPage(t *testing.T) {
+	e := newEngine(t, nil)
+	now := time.Unix(1800000000, 0)
+	for i := 0; i < 3; i++ {
+		j := importWith(t, e, fmt.Sprintf("done-%d/L0/001", i), fmt.Sprintf("done-%d-..........", i))
+		j.State = "completed"
+		j.Total = 10000000
+		j.StartedMs = (now.Unix() - 100 + int64(i)*20) * 1000
+		j.Completed = now.Unix() - 80 + int64(i)*20
+		j.DurationMs = 20000
+	}
+	waiting := importWith(t, e, "waiting/L0/001", "waiting-content")
+	waiting.Total, waiting.Uploaded = 10000000, 5000000
+	failed := importWith(t, e, "failed/L0/001", "failed-content")
+	failed.State = "failed"
+	stats := e.queueStats(now)
+	// 30 MB over 60 s of wall time.
+	if stats["items"] != 1 || stats["bytes"] != int64(5000000) || stats["problems"] != 1 || stats["total"] != 5 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if rate := stats["bytesPerSecond"].(float64); rate < 499999 || rate > 500001 {
+		t.Fatalf("rate = %v", rate)
+	}
+	page, err := e.recentPage(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := page.(map[string]any)["jobs"].([]*Job)
+	if len(jobs) != 5 || jobs[0] != failed || jobs[4] != e.state.Jobs[0] || page.(map[string]any)["next"] != -1 {
+		t.Fatal("recent page is not newest first")
+	}
+	if _, err := e.recentPage(6); err == nil {
+		t.Fatal("accepted a cursor past the end")
+	}
+	b, _ := json.Marshal(map[string]any{"op": "queue_stats"})
+	if !strings.Contains(string(e.HandleJSON(b, "settings")), `"ok":true`) {
+		t.Fatal("queue_stats op failed")
+	}
+}
+
+func TestConcurrentUploadLimit(t *testing.T) {
+	o := defaults()
+	for _, n := range []int{1, 4, 8} {
+		o.Concurrent = n
+		if !o.valid() {
+			t.Fatalf("rejected %d concurrent uploads", n)
+		}
+	}
+	for _, n := range []int{0, 9} {
+		o.Concurrent = n
+		if o.valid() {
+			t.Fatalf("accepted %d concurrent uploads", n)
+		}
+	}
+}
+
+func TestProblemsPageOnlyProblems(t *testing.T) {
+	e := newEngine(t, nil)
+	var want []*Job
+	for i := 0; i < 60; i++ {
+		j := importWith(t, e, "", fmt.Sprintf("content-%03d", i))
+		switch i % 3 {
+		case 0:
+			j.State = "failed"
+			want = append(want, j)
+		case 1:
+			j.State, j.Error = "pending", "upload_failed_retrying"
+			want = append(want, j)
+		default:
+			j.State = "completed"
+		}
+	}
+	var got []*Job
+	for cursor := 0; cursor >= 0; {
+		page, err := e.problemsPage(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, page.(map[string]any)["jobs"].([]*Job)...)
+		cursor = page.(map[string]any)["next"].(int)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d problems, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("problem %d out of order", i)
+		}
+	}
+	if _, err := e.problemsPage(len(want) + 1); err == nil {
+		t.Fatal("accepted a cursor past the end")
 	}
 }
