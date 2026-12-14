@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"syscall"
 	"time"
 )
 
@@ -50,15 +51,34 @@ func (e *Engine) HandleJSON(b []byte, role string) []byte {
 		return response(nil, errors.New("engine stopped"))
 	}
 	if e.fault {
-		return response(nil, errors.New("storage error; restart after checking free space"))
+		return response(nil, errStorage)
 	}
 	data, err := e.handle(r, role)
 	return response(data, err)
 }
+
+// errorKind is the reason sent with a failed reply: a fixed word, never a path,
+// account or file name, so the app can say what went wrong (for example no space).
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return "no_space"
+	case errors.Is(err, errQueueFull):
+		return "queue_full"
+	case errors.Is(err, errRequest):
+		return "invalid_request"
+	case errors.Is(err, errStorage):
+		return "storage_error"
+	case errors.Is(err, os.ErrPermission):
+		return "permission"
+	default:
+		return "operation_failed"
+	}
+}
 func response(data any, err error) []byte {
 	var v any
 	if err != nil {
-		v = map[string]any{"ok": false, "error": "operation_failed"}
+		v = map[string]any{"ok": false, "error": errorKind(err)}
 	} else {
 		v = map[string]any{"ok": true, "data": data}
 	}

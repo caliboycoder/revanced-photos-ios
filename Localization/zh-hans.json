@@ -317,5 +317,7 @@
   "Waiting for uploads to catch up before preparing more, so the queue does not fill this iPhone's storage. Keep the app open.": "正在等待上传跟上后再准备更多项目，以免队列占满这部 iPhone 的存储空间。请保持应用打开。",
   "Newest %lu shown. Problems lists every failed upload.": "显示最新的 %lu 项。“问题”中列出所有失败的上传。",
   "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "同时上传更多项目可更快完成大量小照片。画质不变。如果上传开始失败，请选择更少的数量。",
-  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "来自“文件”的照片和视频，包括整个文件夹。在 LiveContainer 中使用外接驱动器时，如果“打开”没有反应，请在 LiveContainer 中为 Google 相册打开 Fix File Picker。"
+  "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "来自“文件”的照片和视频，包括整个文件夹。在 LiveContainer 中使用外接驱动器时，如果“打开”没有反应，请在 LiveContainer 中为 Google 相册打开 Fix File Picker。",
+  "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "准备已停止：这部 iPhone 的可用空间不足。Pixel 会在上传完成前保留每个文件的副本。请释放空间，然后选择剩余项目。",
+  "Code:": "代码："
 }

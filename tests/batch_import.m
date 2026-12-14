@@ -103,8 +103,17 @@ NSArray *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
     }
     return @[ photo ];
 }
+NSString *const GSImportErrorDomain = @"Gunshot.Import";
+static BOOL NoSpace;
 NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
+    if (NoSpace) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepAppend
+                                     userInfo:@{@"GSCoreError" : @"no_space"}];
+        return nil;
+    }
     assert(!NSThread.isMainThread && [account isEqual:@"a@example.com"] &&
            [quality isEqual:@"original"]);
     assert(date.timeIntervalSince1970 == 123);
@@ -168,6 +177,13 @@ int main(void) {
         assert(Queued == before && [result[@"stopReason"] isEqual:@"queue_rejected"] &&
                [result[@"remaining"] intValue] == 2);
         FailQueue = NO;
+        // A full disk stops the batch as a storage problem, with the failed step.
+        NoSpace = YES;
+        result = Run(@[ @"0", @"1" ]);
+        assert(Queued == before && [result[@"stopReason"] isEqual:@"local_storage"] &&
+               [result[@"rejectStep"] integerValue] == GSImportStepAppend &&
+               [result[@"rejectReason"] isEqual:@"no_space"]);
+        NoSpace = NO;
         SwitchDuringExport = YES;
         result = Run(@[ @"0", @"1" ]);
         assert(Queued == before && [result[@"stopReason"] isEqual:@"account_changed"]);

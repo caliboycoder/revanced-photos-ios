@@ -175,7 +175,10 @@ static void CheckRendition(NSArray *resources, PHAssetMediaType media, BOOL live
             assert(!GSImportFiles(files, @"fixture@example.com", @"original",
                                   [NSDate dateWithTimeIntervalSince1970:123], &error));
             // This read used to retain a freed NSError after the chunk pool drained.
-            assert([error.domain isEqual:@"fixture-chunk-failure"] && error.code == 70);
+            // The failed step wraps the original error (read through ARC writeback).
+            NSError *cause = error.userInfo[NSUnderlyingErrorKey];
+            assert([error.domain isEqual:GSImportErrorDomain] && error.code == GSImportStepAppend);
+            assert([cause.domain isEqual:@"fixture-chunk-failure"] && cause.code == 70);
             RejectAppend = NO;
         }
     } else

@@ -185,8 +185,16 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                             if (job) {
                                 processed++;
                                 queued++;
-                            } else
-                                reason = @"queue_rejected";
+                            } else {
+                                // Record why (step and the core's reason word; no names).
+                                NSString *why = error.userInfo[@"GSCoreError"];
+                                if ([error.domain isEqual:GSImportErrorDomain])
+                                    state[@"rejectStep"] = @(error.code);
+                                if ([why isKindOfClass:NSString.class])
+                                    state[@"rejectReason"] = why;
+                                reason = [why isEqual:@"no_space"] ? @"local_storage"
+                                                                   : @"queue_rejected";
+                            }
                         }
                         if (scoped)
                             [item stopAccessingSecurityScopedResource];

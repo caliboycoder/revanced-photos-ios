@@ -1374,11 +1374,20 @@ static const NSUInteger GSHistoryShown = 100;
     else if ([reason isEqual:@"account_changed"])
         help = GSL(@"Preparation stopped because the account changed. Reconnect and select the "
                    @"remaining items.");
-    else if ([reason isEqual:@"queue_rejected"] || [reason isEqual:@"service_unavailable"] ||
-             [reason isEqual:@"local_storage"])
+    else if ([reason isEqual:@"local_storage"])
+        help = GSL(@"Preparation stopped: not enough free space on this iPhone. Pixel keeps a "
+                   @"copy of each file until it is uploaded. Free up space, then select the "
+                   @"remaining items.");
+    else if ([reason isEqual:@"queue_rejected"] || [reason isEqual:@"service_unavailable"]) {
         help = GSL(@"Preparation stopped. Check the connection, free space and queue, then select "
                    @"the remaining items.");
-    else if (reason)
+        // A short code for support: the failed step and the queue's reason word.
+        if (state[@"rejectStep"] || state[@"rejectReason"])
+            help = [help stringByAppendingFormat:@" (%@ %@%@%@)", GSL(@"Code:"),
+                                                 state[@"rejectStep"] ?: @"-",
+                                                 state[@"rejectReason"] ? @"/" : @"",
+                                                 state[@"rejectReason"] ?: @""];
+    } else if (reason)
         help = GSL(@"Preparation stopped. Items already queued are kept.");
     else
         help = [state[@"failed"] unsignedIntegerValue]
@@ -1402,6 +1411,9 @@ static const NSUInteger GSHistoryShown = 100;
 }
 // Google Photos accepts photos and videos; other files in a folder are skipped.
 static BOOL GSIsMediaFile(NSURL *url) {
+    // "._name.MOV" files are macOS metadata that external drives often carry, not media.
+    if ([url.lastPathComponent hasPrefix:@"._"])
+        return NO;
     UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
     return type && ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie] ||
                     [type conformsToType:UTTypeAudiovisualContent]);

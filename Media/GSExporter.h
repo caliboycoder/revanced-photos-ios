@@ -8,5 +8,17 @@ NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *qu
 // upload history can be matched with the library (nil when the source is a file).
 NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
                                 NSDate *date, NSString *asset, NSError **error);
+// Failure steps of GSImportFiles / GSImportFilesForAsset (error domain
+// GSImportErrorDomain; userInfo GSCoreError holds the core's reason, e.g. no_space).
+typedef NS_ENUM(NSInteger, GSImportStep) {
+    GSImportStepFileInfo = 1,
+    GSImportStepFreeSpace = 2,
+    GSImportStepBegin = 3,
+    GSImportStepOpen = 4,
+    GSImportStepRead = 5,
+    GSImportStepAppend = 6,
+    GSImportStepSeal = 7,
+};
+FOUNDATION_EXPORT NSString *const GSImportErrorDomain;
 // Picks the resource GSExportAsset writes for the asset's current rendition.
 PHAssetResource *GSPrimaryResource(PHAsset *asset);

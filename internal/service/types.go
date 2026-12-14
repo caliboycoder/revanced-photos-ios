@@ -101,3 +101,8 @@ type Progress struct {
 type Runner func(context.Context, []string, string, string, func(Progress)) (string, error)
 
 var errRequest = errors.New("invalid request")
+
+// errQueueFull: too many unfinished jobs. errStorage: the queue could not save its
+// state (usually no free space); it refuses work until restarted.
+var errQueueFull = errors.New("queue full")
+var errStorage = errors.New("storage error; restart after checking free space")

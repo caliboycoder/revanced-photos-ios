@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -413,5 +414,19 @@ func TestProblemsPageOnlyProblems(t *testing.T) {
 	}
 	if _, err := e.problemsPage(len(want) + 1); err == nil {
 		t.Fatal("accepted a cursor past the end")
+	}
+}
+
+func TestFailedRepliesSayWhy(t *testing.T) {
+	for err, want := range map[error]string{
+		errRequest:                              "invalid_request",
+		errQueueFull:                            "queue_full",
+		errStorage:                              "storage_error",
+		fmt.Errorf("write: %w", syscall.ENOSPC): "no_space",
+		errors.New("secret path /var/x"):        "operation_failed",
+	} {
+		if got := string(response(nil, err)); got != `{"error":"`+want+`","ok":false}` {
+			t.Fatalf("%v -> %s", err, got)
+		}
 	}
 }
