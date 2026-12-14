@@ -182,9 +182,17 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                             NSString *job = GSImportFilesForAsset(
                                 files, batch.account, quality, date,
                                 assets ? [item localIdentifier] : nil, &error);
+                            NSString *refused = error.userInfo[@"GSCoreError"];
                             if (job) {
                                 processed++;
                                 queued++;
+                            } else if ([refused isEqual:@"empty_file"] ||
+                                       [refused isEqual:@"invalid_request"]) {
+                                // This item alone cannot be queued (an empty file, or one
+                                // the queue refuses): count it and continue with the rest.
+                                processed++;
+                                failed++;
+                                failures[refused] = @([failures[refused] unsignedIntegerValue] + 1);
                             } else {
                                 // Record why (step and the core's reason word; no names).
                                 NSString *why = error.userInfo[@"GSCoreError"];

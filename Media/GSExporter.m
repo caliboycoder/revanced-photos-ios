@@ -180,6 +180,7 @@ static BOOL GSEnoughSpace(long long bytes) {
 NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
                                 NSDate *date, NSString *asset, NSError **error) {
     NSMutableArray *resources = [NSMutableArray array];
+    NSMutableArray<NSURL *> *nonEmpty = [NSMutableArray array];
     long long totalBytes = 0;
     for (NSURL *u in files) {
         NSError *attributesError = nil;
@@ -190,9 +191,22 @@ NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSSt
                 *error = GSImportStepError(GSImportStepFileInfo, attributesError);
             return nil;
         }
+        // Google cannot store an empty (0 KB) file and the queue refuses one. Leave out
+        // empty parts of an item; refuse the item only when nothing is left.
+        if ([attrs[NSFileSize] longLongValue] <= 0)
+            continue;
         totalBytes += [attrs[NSFileSize] longLongValue];
+        [nonEmpty addObject:u];
         [resources addObject:@{@"name" : u.lastPathComponent, @"size" : attrs[NSFileSize]}];
     }
+    if (!nonEmpty.count) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepFileInfo
+                                     userInfo:@{@"GSCoreError" : @"empty_file"}];
+        return nil;
+    }
+    files = nonEmpty;
     if (!GSEnoughSpace(totalBytes)) {
         if (error)
             *error = GSImportStepError(GSImportStepFreeSpace, nil);

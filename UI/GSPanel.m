@@ -1389,11 +1389,30 @@ static const NSUInteger GSHistoryShown = 100;
                                                  state[@"rejectReason"] ?: @""];
     } else if (reason)
         help = GSL(@"Preparation stopped. Items already queued are kept.");
-    else
-        help = [state[@"failed"] unsignedIntegerValue]
-                   ? GSL(@"Some originals could not be read. Check photo access and iCloud "
-                         @"downloads, then retry the selection.")
-                   : GS_QUEUED_HELP;
+    else if (![state[@"failed"] unsignedIntegerValue])
+        help = GS_QUEUED_HELP;
+    else {
+        // Say which items were left out: empty files and refused items need no retry.
+        NSDictionary *codes = [state[@"failureCodes"] isKindOfClass:NSDictionary.class]
+                                  ? state[@"failureCodes"]
+                                  : @{};
+        NSUInteger empty = [codes[@"empty_file"] unsignedIntegerValue],
+                   refused = [codes[@"invalid_request"] unsignedIntegerValue],
+                   failed = [state[@"failed"] unsignedIntegerValue];
+        NSMutableArray *parts = [NSMutableArray array];
+        if (empty)
+            [parts addObject:[NSString stringWithFormat:GSL(@"Skipped %lu empty (0 KB) files: "
+                                                            @"Google Photos cannot store them."),
+                                                        (unsigned long)empty]];
+        if (refused)
+            [parts addObject:[NSString stringWithFormat:GSL(@"The queue refused %lu items (Code: "
+                                                            @"invalid request)."),
+                                                        (unsigned long)refused]];
+        if (failed > empty + refused || !parts.count)
+            [parts addObject:GSL(@"Some originals could not be read. Check photo access and "
+                                 @"iCloud downloads, then retry the selection.")];
+        help = [parts componentsJoinedByString:@" "];
+    }
     return [NSString stringWithFormat:@"%@\n%@", counts, help];
 }
 #pragma mark - Files (folders included)

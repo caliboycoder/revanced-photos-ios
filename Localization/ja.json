@@ -319,5 +319,7 @@
   "More parallel uploads finish many small photos sooner. Quality is the same. If uploads start failing, choose fewer.": "同時アップロード数を増やすと、多数の小さな写真が早く終わります。画質は変わりません。アップロードが失敗し始めたら、数を減らしてください。",
   "Photos and videos from Files, including whole folders. For an external drive in LiveContainer, turn on Fix File Picker in LiveContainer's settings for Google Photos if Open does nothing.": "ファイルから写真と動画を選びます（フォルダごとも可）。LiveContainer で外部ドライブを使う場合、「開く」が反応しないときは LiveContainer の Google フォトの設定で Fix File Picker をオンにしてください。",
   "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "準備を停止しました：この iPhone の空き容量が不足しています。Pixel はアップロードが終わるまで各ファイルのコピーを保持します。空き容量を増やしてから、残りの項目を選択してください。",
-  "Code:": "コード："
+  "Code:": "コード：",
+  "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "空のファイル（0 KB）%lu 件をスキップしました。Google フォトには保存できません。",
+  "The queue refused %lu items (Code: invalid request).": "キューが %lu 件を受け付けませんでした（コード: invalid request）。"
 }

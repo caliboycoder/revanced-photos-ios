@@ -105,8 +105,17 @@ NSArray *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
 }
 NSString *const GSImportErrorDomain = @"Gunshot.Import";
 static BOOL NoSpace;
+static NSUInteger RefuseCall = NSNotFound, ImportCalls; // Refuse one item by its own reason.
+static NSString *RefuseReason;
 NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
+    if (ImportCalls++ == RefuseCall) {
+        if (error)
+            *error = [NSError errorWithDomain:GSImportErrorDomain
+                                         code:GSImportStepFileInfo
+                                     userInfo:@{@"GSCoreError" : RefuseReason}];
+        return nil;
+    }
     if (NoSpace) {
         if (error)
             *error = [NSError errorWithDomain:GSImportErrorDomain
@@ -184,6 +193,19 @@ int main(void) {
                [result[@"rejectStep"] integerValue] == GSImportStepAppend &&
                [result[@"rejectReason"] isEqual:@"no_space"]);
         NoSpace = NO;
+        // An empty file or an item the queue refuses fails alone; the rest still queue.
+        for (NSString *why in @[ @"empty_file", @"invalid_request" ]) {
+            RefuseReason = why;
+            ImportCalls = 0;
+            RefuseCall = 1;
+            result = Run(@[ @"0", @"1", @"2" ]);
+            assert(Queued == before + 2 && [result[@"stage"] isEqual:@"finished"] &&
+                   ![result[@"stopReason"] length] && [result[@"queued"] intValue] == 2 &&
+                   [result[@"failed"] intValue] == 1 && [result[@"remaining"] intValue] == 0 &&
+                   [result[@"failureCodes"][why] intValue] == 1 && !result[@"rejectStep"]);
+            before = Queued;
+        }
+        RefuseCall = NSNotFound;
         SwitchDuringExport = YES;
         result = Run(@[ @"0", @"1" ]);
         assert(Queued == before && [result[@"stopReason"] isEqual:@"account_changed"]);

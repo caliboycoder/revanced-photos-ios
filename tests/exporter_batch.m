@@ -283,6 +283,38 @@ int main(void) {
         });
         assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
                0);
+        // An empty (0 KB) file is never sent to the queue: alone it refuses the item as
+        // empty_file before begin; next to a real file it is left out.
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSURL *directory =
+                [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                           stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+            assert([NSFileManager.defaultManager createDirectoryAtURL:directory
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:nil]);
+            NSURL *photo = [directory URLByAppendingPathComponent:@"original.heic"];
+            NSURL *empty = [directory URLByAppendingPathComponent:@"original.MOV"];
+            assert([OriginalBytes(NO) writeToURL:photo atomically:YES]);
+            assert([NSData.data writeToURL:empty atomically:YES]);
+            NSUInteger before = Queued;
+            ExpectedResources = nil;
+            NSError *error = nil;
+            assert(!GSImportFiles(@[ empty ], @"fixture@example.com", @"original",
+                                  [NSDate dateWithTimeIntervalSince1970:123], &error));
+            assert([error.domain isEqual:GSImportErrorDomain] &&
+                   error.code == GSImportStepFileInfo &&
+                   [error.userInfo[@"GSCoreError"] isEqual:@"empty_file"]);
+            assert(!ExpectedResources && Queued == before);
+            error = nil;
+            assert(GSImportFiles(@[ photo, empty ], @"fixture@example.com", @"original",
+                                 [NSDate dateWithTimeIntervalSince1970:123], &error));
+            assert(!error && Queued == before + 1 && ExpectedResources.count == 1 &&
+                   [ExpectedResources[0][@"name"] isEqual:@"original.heic"]);
+            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        });
+        assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
+               0);
         NSLog(@"PASS 60 HEIC/HEIF originals, Live Photo resources, exact IPC bytes/timestamp, "
               @"unreadable original isolation and bounded concurrent native exports");
     }
