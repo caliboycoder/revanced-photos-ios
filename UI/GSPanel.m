@@ -348,13 +348,20 @@ static const NSUInteger GSHistoryShown = 100;
     CGFloat delta =
         anchor ? table.contentOffset.y - [table rectForRowAtIndexPath:anchor].origin.y : 0;
     CGPoint offset = table.contentOffset;
-    if (![self.tableLanguage isEqual:GSLanguage()] ||
-        table.numberOfSections != [self numberOfSectionsInTableView:table]) {
+    NSInteger queue = self.queueSection;
+    // A group other than the history can change its row count (Album status appears
+    // once a destination is set). Reconfiguring rows then throws "Invalid update", so
+    // reload everything when that happens.
+    BOOL rowsChanged = table.numberOfSections != [self numberOfSectionsInTableView:table];
+    for (NSInteger section = 0; !rowsChanged && section < table.numberOfSections; section++)
+        if (section != queue && [table numberOfRowsInSection:section] !=
+                                    [self tableView:table numberOfRowsInSection:section])
+            rowsChanged = YES;
+    if (![self.tableLanguage isEqual:GSLanguage()] || rowsChanged) {
         [table reloadData];
         self.tableLanguage = GSLanguage();
     } else {
         // Reconfigure existing cells so an in-flight UISwitch animation survives status polls.
-        NSInteger queue = self.queueSection;
         if ([table numberOfRowsInSection:queue] != [self tableView:table
                                                        numberOfRowsInSection:queue])
             [UIView performWithoutAnimation:^{
