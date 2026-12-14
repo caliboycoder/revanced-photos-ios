@@ -8,6 +8,7 @@ static BOOL FailExport, FailQueue, SwitchDuringExport, CancelDuringExport, Offli
 static NSString *LastDirectory;
 // Backlog: report a full queue for this many requests, then an empty one.
 static NSUInteger FullBacklogReplies, BacklogRequests;
+static BOOL AlbumBatchHeld;
 @interface PHFetchResult ()
 @property (nonatomic, strong) NSArray *items;
 @end
@@ -72,6 +73,10 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         }
         return @{@"items" : @0, @"bytes" : @0};
     }
+    if ([request[@"op"] isEqual:@"album_batch"]) {
+        AlbumBatchHeld = [request[@"confirm"] boolValue];
+        return @{};
+    }
     assert(NO);
     return nil;
 }
@@ -109,6 +114,7 @@ static NSUInteger RefuseCall = NSNotFound, ImportCalls; // Refuse one item by it
 static NSString *RefuseReason;
 NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
+    assert(AlbumBatchHeld);
     if (ImportCalls++ == RefuseCall) {
         if (error)
             *error = [NSError errorWithDomain:GSImportErrorDomain
@@ -154,7 +160,7 @@ static NSDictionary *Run(NSArray *ids) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
     while (!done && deadline.timeIntervalSinceNow > 0)
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
-    assert(done && ![done[@"active"] boolValue]);
+    assert(done && ![done[@"active"] boolValue] && !AlbumBatchHeld);
     if (LastDirectory)
         assert(![NSFileManager.defaultManager fileExistsAtPath:LastDirectory]);
     return done;

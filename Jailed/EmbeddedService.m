@@ -259,10 +259,12 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
                     BOOL native = [op isEqual:@"account_native"];
                     if (native)
                         GSRecord(@{@"authorization" : @"checking"});
-                    value = GSCall(request, [@[ @"begin", @"append", @"seal", @"account_native" ]
-                                                containsObject:op]
-                                                ? "googlephotos"
-                                                : "settings");
+                    value =
+                        GSCall(request,
+                               [@[ @"begin", @"append", @"seal", @"account_native", @"album_batch" ]
+                                   containsObject:op]
+                                   ? "googlephotos"
+                                   : "settings");
                     if (value && [op isEqual:@"upload_summary"])
                         GSRecord(@{@"uploadSummary" : value});
                     if (native)

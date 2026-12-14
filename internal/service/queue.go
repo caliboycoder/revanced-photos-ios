@@ -30,6 +30,7 @@ func (e *Engine) Tick() {
 		return
 	}
 	now := time.Now().Unix()
+	defer e.tickAlbums()
 	for _, j := range e.state.Jobs {
 		if len(e.active) >= e.state.Options.Concurrent {
 			return
@@ -92,6 +93,8 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 						j.Parts = map[string]string{}
 					}
 					j.Parts[p.Part] = p.PartKey
+					// Every committed item is added to the album, not just the first.
+					j.MediaKeys = appendUnique(j.MediaKeys, p.PartKey)
 					partSaved = true
 				}
 			}
@@ -121,8 +124,15 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 		}
 		e.recordUploaded(uploadedRecord{Asset: j.Asset, Completed: j.Completed, Quality: j.Quality, Account: j.Account})
 		j.MediaKey = key
+		j.MediaKeys = appendUnique(j.MediaKeys, key)
+		for _, r := range j.Resources { // Parts committed by an earlier attempt.
+			if part := j.Parts[r.Name]; part != "" {
+				j.MediaKeys = appendUnique(j.MediaKeys, part)
+			}
+		}
 		j.Uploaded = j.Total
 		j.Error = ""
+		e.enqueueAlbum(j)
 	case errors.Is(err, errRemoteComponentExists):
 		j.State = "failed"
 		j.Error = "remote_live_photo_component_exists"
