@@ -11,12 +11,18 @@ import (
 
 type fakeAlbums struct {
 	creates, adds     int
-	keys              []string
+	keys, createKeys  []string
 	createErr, addErr error
 }
 
-func (f *fakeAlbums) Create(context.Context, string, string) (string, error) {
+func (f *fakeAlbums) Create(_ context.Context, _, _ string, keys []string) (string, error) {
 	f.creates++
+	if len(keys) == 0 {
+		return "", &AlbumFailure{Code: "album_invalid_request_or_id"} // Google refuses an empty album.
+	}
+	if f.createErr == nil {
+		f.createKeys = append(f.createKeys, keys...)
+	}
 	return "AF1Qip-created", f.createErr
 }
 
@@ -62,7 +68,8 @@ func albumEngine(t *testing.T, mode string) (*Engine, *fakeAlbums, string) {
 }
 func albumComplete(t *testing.T, e *Engine, target string, n int) {
 	t.Helper()
-	for i := 0; i < n; i++ {
+	first := len(e.state.Jobs)
+	for i := first; i < first+n; i++ {
 		j := &Job{ID: fmt.Sprintf("%032x", i+1), Account: "a@example.com", Quality: "original", State: "completed", Resources: []Resource{{Name: fmt.Sprintf("%d.jpg", i), Size: 3}}, Total: 3, Owner: "photos", MediaKey: fmt.Sprintf("media-%d", i), AlbumTargets: []string{target}}
 		e.state.Jobs = append(e.state.Jobs, j)
 		e.jobsByID[j.ID] = j
@@ -85,7 +92,9 @@ func TestAlbumFiveItemsExistingAndCreate(t *testing.T) {
 			e, f, target := albumEngine(t, mode)
 			albumComplete(t, e, target, 5)
 			flushAlbums(t, e)
-			if f.adds != 1 || len(f.keys) != 5 || f.creates != map[string]int{"existing": 0, "create": 1}[mode] {
+			// A new album is created holding the batch; an existing one gets one add.
+			if mode == "existing" && (f.adds != 1 || len(f.keys) != 5 || f.creates != 0) ||
+				mode == "create" && (f.adds != 0 || len(f.createKeys) != 5 || f.creates != 1) {
 				t.Fatalf("wrong effects: %+v", f)
 			}
 			for _, task := range e.state.AlbumTasks {
@@ -94,7 +103,7 @@ func TestAlbumFiveItemsExistingAndCreate(t *testing.T) {
 				}
 			}
 			flushAlbums(t, e)
-			if f.adds != 1 {
+			if f.adds+f.creates != 1 {
 				t.Fatal("repeated completion duplicated assignments")
 			}
 		})
@@ -102,13 +111,15 @@ func TestAlbumFiveItemsExistingAndCreate(t *testing.T) {
 }
 func TestAlbumFailureDoesNotReuploadAndRetriesAreBounded(t *testing.T) {
 	e, f, target := albumEngine(t, "create")
+	albumComplete(t, e, target, 1) // Creates the album holding the first item.
+	flushAlbums(t, e)
 	albumComplete(t, e, target, 5)
 	f.addErr = &AlbumFailure{Code: "rate_limited", Retryable: true}
 	flushAlbums(t, e)
-	if f.creates != 1 || e.state.Jobs[0].State != "completed" {
+	if f.creates != 1 || e.state.Jobs[1].State != "completed" {
 		t.Fatal("album failure changed upload")
 	}
-	for _, task := range e.state.AlbumTasks {
+	for _, task := range e.state.AlbumTasks[1:] {
 		if task.State != "pending" || task.Next <= time.Now().Unix() {
 			t.Fatal("missing retry backoff")
 		}
@@ -116,12 +127,38 @@ func TestAlbumFailureDoesNotReuploadAndRetriesAreBounded(t *testing.T) {
 	}
 	f.addErr = nil
 	flushAlbums(t, e)
-	if f.creates != 1 || len(e.state.AlbumTasks) != 5 {
+	if f.creates != 1 || f.adds != 2 || len(e.state.AlbumTasks) != 6 {
 		t.Fatal("recreated album")
+	}
+	for _, task := range e.state.AlbumTasks {
+		if task.State != "completed" {
+			t.Fatal("retried add did not complete", task)
+		}
+	}
+}
+
+// Google refuses an empty album, so the album is created holding its first batch and
+// those items are not added again.
+func TestAlbumCreateCarriesFirstBatch(t *testing.T) {
+	e, f, target := albumEngine(t, "create")
+	albumComplete(t, e, target, 3)
+	flushAlbums(t, e)
+	if f.creates != 1 || f.adds != 0 || strings.Join(f.createKeys, ",") != "media-0,media-1,media-2" {
+		t.Fatalf("album not created with its items: %+v", f)
+	}
+	if v := e.albumView("a@example.com"); v["resolvedAlbumKey"] != "AF1Qip-created" || v["status"] != "Completed" {
+		t.Fatalf("view after create: %v", v)
+	}
+	albumComplete(t, e, target, 2)
+	flushAlbums(t, e)
+	if f.creates != 1 || f.adds != 1 || strings.Join(f.keys, ",") != "media-3,media-4" {
+		t.Fatalf("later items not added to the created album: %+v", f)
 	}
 }
 func TestAlbumRestartPreservesCreatedIDAndPendingTasks(t *testing.T) {
 	e, f, target := albumEngine(t, "create")
+	albumComplete(t, e, target, 1)
+	flushAlbums(t, e)
 	albumComplete(t, e, target, 5)
 	f.addErr = &AlbumFailure{Code: "forbidden"}
 	flushAlbums(t, e)

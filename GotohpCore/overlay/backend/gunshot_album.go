@@ -83,12 +83,22 @@ func (c *GunshotAlbumClient) request(ctx context.Context, url string, message pr
 	}
 	return data, nil
 }
-func (c *GunshotAlbumClient) Create(ctx context.Context, name string) (string, error) {
+
+// Create makes an album holding its first items. Google refuses an empty album (HTTP
+// 400); the pinned upstream likewise always creates an album with media keys.
+func (c *GunshotAlbumClient) Create(ctx context.Context, name string, keys []string) (string, error) {
+	if len(keys) == 0 || len(keys) > 500 {
+		return "", &GunshotAlbumError{Code: "album_batch_invalid"}
+	}
 	endpoint := c.createEndpoint
 	if endpoint == "" {
 		endpoint = "https://photosdata-pa.googleapis.com/6439526531001121323/8386163679468898444"
 	}
-	data, err := c.request(ctx, endpoint, &generated.CreateAlbum{AlbumName: name, Timestamp: time.Now().Unix(), Field3: 1, Field6: &generated.CreateAlbumField6Type{}, Field7: &generated.CreateAlbumField7Type{Field1: 3}, DeviceInfo: &generated.CreateAlbumField8Type{Model: c.api.model, Make: c.api.make, AndroidApiVersion: c.api.androidAPIVersion}})
+	media := make([]*generated.CreateAlbumField4Type, len(keys))
+	for i, key := range keys {
+		media[i] = &generated.CreateAlbumField4Type{Field1: &generated.CreateAlbumField4TypeField1Type{MediaKey: key}}
+	}
+	data, err := c.request(ctx, endpoint, &generated.CreateAlbum{AlbumName: name, Timestamp: time.Now().Unix(), Field3: 1, MediaKeys: media, Field6: &generated.CreateAlbumField6Type{}, Field7: &generated.CreateAlbumField7Type{Field1: 3}, DeviceInfo: &generated.CreateAlbumField8Type{Model: c.api.model, Make: c.api.make, AndroidApiVersion: c.api.androidAPIVersion}})
 	if err != nil {
 		return "", err
 	}

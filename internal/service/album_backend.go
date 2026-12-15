@@ -18,12 +18,12 @@ func albumBackendError(err error) error {
 	}
 	return &AlbumFailure{Code: "album_outcome_unknown", Uncertain: true}
 }
-func (remoteAlbums) Create(ctx context.Context, account, name string) (string, error) {
+func (remoteAlbums) Create(ctx context.Context, account, name string, keys []string) (string, error) {
 	c, err := backend.NewGunshotAlbumClient(account)
 	if err != nil {
 		return "", albumBackendError(err)
 	}
-	key, err := c.Create(ctx, name)
+	key, err := c.Create(ctx, name, keys)
 	return key, albumBackendError(err)
 }
 func (remoteAlbums) Add(ctx context.Context, account, key string, keys []string) error {

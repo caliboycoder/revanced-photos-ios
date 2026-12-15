@@ -44,7 +44,9 @@ type AlbumTask struct {
 	Next     int64  `json:"next,omitempty"`
 }
 type AlbumBackend interface {
-	Create(context.Context, string, string) (string, error)
+	// Create makes the album with its first batch of media keys (Google refuses an
+	// empty album) and returns the album key.
+	Create(context.Context, string, string, []string) (string, error)
 	Add(context.Context, string, string, []string) error
 }
 type albumImportLease struct {
@@ -394,16 +396,16 @@ func (e *Engine) executeAlbum(ctx context.Context, target AlbumTarget, batch []*
 	defer e.wg.Done()
 	var key string
 	var err error
+	keys := make([]string, len(batch))
+	for i, t := range batch {
+		keys[i] = t.MediaKey
+	}
 	if creating {
-		key, err = e.albums.Create(ctx, target.Account, target.Name)
+		key, err = e.albums.Create(ctx, target.Account, target.Name, keys)
 		if err == nil && !validAlbumKey(key) {
 			err = &AlbumFailure{Code: "create_outcome_unknown", Uncertain: true}
 		}
 	} else {
-		keys := make([]string, len(batch))
-		for i, t := range batch {
-			keys[i] = t.MediaKey
-		}
 		err = e.albums.Add(ctx, target.Account, target.AlbumKey, keys)
 	}
 	e.mu.Lock()
@@ -417,12 +419,12 @@ func (e *Engine) executeAlbum(ctx context.Context, target AlbumTarget, batch []*
 			t.State = "ready"
 			t.Error = ""
 			t.Next = 0
-		} else {
-			for _, task := range batch {
-				task.State = "completed"
-				task.Error = ""
-				task.Next = 0
-			}
+		}
+		// A created album already holds this batch.
+		for _, task := range batch {
+			task.State = "completed"
+			task.Error = ""
+			task.Next = 0
 		}
 	} else {
 		f := albumFailure(err)

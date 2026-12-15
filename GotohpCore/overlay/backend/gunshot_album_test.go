@@ -56,14 +56,14 @@ func TestGunshotAlbumMalformedCreateIsUncertain(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body generated.CreateAlbum
 		b, _ := io.ReadAll(r.Body)
-		if proto.Unmarshal(b, &body) != nil || body.GetAlbumName() != "My album" {
-			t.Error("invalid create body")
+		if proto.Unmarshal(b, &body) != nil || body.GetAlbumName() != "My album" || len(body.GetMediaKeys()) != 1 || body.GetMediaKeys()[0].GetField1().GetMediaKey() != "media" {
+			t.Error("invalid create body: an album is created holding its first items")
 		}
 		w.Write([]byte{255})
 	}))
 	defer server.Close()
 	client := &GunshotAlbumClient{api: api, createEndpoint: server.URL}
-	_, err := client.Create(context.Background(), "My album")
+	_, err := client.Create(context.Background(), "My album", []string{"media"})
 	var failure *GunshotAlbumError
 	if !errors.As(err, &failure) || !failure.Uncertain {
 		t.Fatal("blind create retry possible")
@@ -109,8 +109,12 @@ func TestGunshotAlbumCreateReturnsVerifiedKey(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &GunshotAlbumClient{api: api, createEndpoint: server.URL}
-	key, err := client.Create(context.Background(), "My album")
+	key, err := client.Create(context.Background(), "My album", []string{"media"})
 	if err != nil || key != "AF1Qip-created" {
 		t.Fatalf("missing returned key: %q %v", key, err)
+	}
+	// Google refuses an empty album; never send one.
+	if _, err = client.Create(context.Background(), "My album", nil); err == nil {
+		t.Fatal("empty album create sent")
 	}
 }
