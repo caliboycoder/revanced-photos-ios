@@ -69,6 +69,22 @@ func Open(root string, runner Runner) (*Engine, error) {
 		case "uploading", "preparing":
 			j.State = "pending"
 		case "committing":
+			if key := allPartsCommitted(j); key != "" {
+				// Every RAW+JPEG part was committed before the interruption.
+				en.state.CompletionRevision++
+				j.State = "completed"
+				if j.Completed == 0 {
+					j.Completed = time.Now().Unix()
+				}
+				j.MediaKey = key
+				for _, r := range j.Resources {
+					j.MediaKeys = appendUnique(j.MediaKeys, j.Parts[r.Name])
+				}
+				j.Uploaded = j.Total
+				j.Error = ""
+				en.enqueueAlbum(j)
+				break
+			}
 			j.State = "failed"
 			j.Error = "commit_outcome_unknown"
 		case "importing":

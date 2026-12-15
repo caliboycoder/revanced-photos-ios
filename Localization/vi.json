@@ -403,5 +403,6 @@
   "Album assignment is paused. Enable it in Uploads to resume queued work.": "Việc thêm vào album đang tạm dừng. Bật lại trong Tải lên để tiếp tục tác vụ đang chờ.",
   "New destinations apply to newly queued media. Disabling album assignment pauses pending album tasks; uploads continue.": "Album đích mới áp dụng cho nội dung mới thêm vào hàng đợi. Tắt tính năng thêm vào album sẽ tạm dừng các tác vụ album đang chờ; việc tải lên vẫn tiếp tục.",
   "Album status": "Trạng thái album",
-  "Shared albums may require permission to add photos.": "Album được chia sẻ có thể yêu cầu quyền thêm ảnh."
+  "Shared albums may require permission to add photos.": "Album được chia sẻ có thể yêu cầu quyền thêm ảnh.",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "Các mục trong Thư mục khóa được giữ riêng tư và không được Pixel tải lên."
 }

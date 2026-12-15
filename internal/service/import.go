@@ -143,18 +143,22 @@ func (e *Engine) seal(j *Job) (any, error) {
 	}
 	fingerprint := hex.EncodeToString(h.Sum(nil))
 	delete(e.importHashes, j.ID)
+	var exhausted *Job
 	for _, old := range e.state.Jobs {
 		// Older builds could mark original completed from a saver hash match.
 		// Do not reuse that unverified completion for a new original request.
 		if j.Quality == "original" && old.State == "completed" && old.OriginalPolicy == 0 {
 			continue
 		}
-		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State == "failed" {
-			// A failed job is not proof of an upload. Importing the same media again
-			// replaces it instead of being cancelled as its duplicate (issue #73).
-			old.State = "cancelled"
-			old.Error = "superseded"
-			_ = os.RemoveAll(e.jobDir(old.ID))
+		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State == "failed" && old.Error == "upload_failed_check_account_and_network" {
+			// A failed job is not proof of an upload: importing the same media again is
+			// a retry (issue #73). Prefer a live or completed match; otherwise the
+			// exhausted job is revived below. Uncertain commits and remote-component
+			// conflicts are not handled here: they stay failed and pin the new import,
+			// so an automatic backup request never resends them (Retry in Pixel does).
+			if exhausted == nil {
+				exhausted = old
+			}
 			continue
 		}
 		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State != "cancelled" {
@@ -178,6 +182,41 @@ func (e *Engine) seal(j *Job) (any, error) {
 			return map[string]any{"id": old.ID, "duplicate": true}, nil
 		}
 	}
+	if exhausted != nil {
+		if e.stagedFilesIntact(exhausted) {
+			// Reusing the failed job keeps its staged files and the RAW+JPEG parts it
+			// already committed, so the retry does not upload those again (issue #74).
+			exhausted.resetRetry()
+			exhausted.Error = ""
+			if exhausted.Asset == "" && j.Asset != "" {
+				exhausted.Asset = j.Asset
+			}
+			// The retry goes to the album chosen for this import too.
+			for _, target := range j.AlbumTargets {
+				exhausted.AlbumTargets = appendUnique(exhausted.AlbumTargets, target)
+			}
+			j.State = "cancelled"
+			if err := e.save(); err != nil {
+				return nil, err
+			}
+			_ = os.RemoveAll(e.jobDir(j.ID))
+			return map[string]any{"id": exhausted.ID, "duplicate": true}, nil
+		}
+		// Its files are gone: this import replaces it and keeps the committed parts.
+		exhausted.State = "cancelled"
+		exhausted.Error = "superseded"
+		_ = os.RemoveAll(e.jobDir(exhausted.ID))
+		for name, key := range exhausted.Parts {
+			for _, r := range j.Resources {
+				if r.Name == name {
+					if j.Parts == nil {
+						j.Parts = map[string]string{}
+					}
+					j.Parts[name] = key
+				}
+			}
+		}
+	}
 	j.Fingerprint = fingerprint
 	if j.Asset == "" {
 		// Keep the library link of an earlier, cancelled attempt of the same media.
@@ -193,4 +232,16 @@ func (e *Engine) seal(j *Job) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"id": j.ID}, nil
+}
+
+// stagedFilesIntact reports whether every resource of a job is still in the queue
+// folder at its full size, so the job can be uploaded again without a new import.
+func (e *Engine) stagedFilesIntact(j *Job) bool {
+	for _, r := range j.Resources {
+		st, err := os.Stat(filepath.Join(e.jobDir(j.ID), r.Name))
+		if err != nil || !st.Mode().IsRegular() || st.Size() != r.Size {
+			return false
+		}
+	}
+	return len(j.Resources) > 0
 }

@@ -403,5 +403,6 @@
   "Album assignment is paused. Enable it in Uploads to resume queued work.": "添加到相册已暂停。请在上传页面启用以继续排队任务。",
   "New destinations apply to newly queued media. Disabling album assignment pauses pending album tasks; uploads continue.": "新目标仅适用于新加入队列的媒体。关闭添加到相册会暂停等待中的相册任务，上传仍会继续。",
   "Album status": "相册状态",
-  "Shared albums may require permission to add photos.": "共享相册可能需要添加照片的权限。"
+  "Shared albums may require permission to add photos.": "共享相册可能需要添加照片的权限。",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "带锁文件夹中的项目会保持私密，Pixel 不会上传它们。"
 }

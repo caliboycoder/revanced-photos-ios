@@ -445,3 +445,48 @@ func TestAlbumCorrectionAlsoUpdatesUnfinishedUploadSnapshots(t *testing.T) {
 		t.Fatal("unfinished upload will recreate work against the rejected target")
 	}
 }
+
+// Album work also follows a failed job revived by a re-import and a RAW+JPEG job that
+// completed during the restart.
+func TestAlbumTargetsFollowRevivedAndRestartCompletedJobs(t *testing.T) {
+	e, _, target := albumEngine(t, "existing")
+	first := importWith(t, e, "", "same")
+	first.State = "failed"
+	first.Error = "upload_failed_check_account_and_network"
+	first.AlbumTargets = nil
+	second, reply := sealContent(t, e, "", "same")
+	if reply["id"] != first.ID || second.State != "cancelled" || len(first.AlbumTargets) != 1 || first.AlbumTargets[0] != target {
+		t.Fatalf("revived job lost the album destination: %v %v", reply, first.AlbumTargets)
+	}
+	v, err := e.begin(Request{Account: "a@example.com", Quality: "original", Resources: []Resource{{"preview.jpg", 1}, {"original.dng", 1}}}, "photos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := e.find(v.(map[string]any)["id"].(string))
+	for i := range raw.Resources {
+		if err := e.appendChunk(raw, Request{Index: i, Offset: 0, Data: []byte{byte('x' + i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = e.seal(raw); err != nil {
+		t.Fatal(err)
+	}
+	raw.State = "committing"
+	raw.Parts = map[string]string{"preview.jpg": "jpg-key", "original.dng": "dng-key"}
+	if err = e.save(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(e.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, task := range reopened.state.AlbumTasks {
+		if task.TargetID == target {
+			keys[task.MediaKey] = true
+		}
+	}
+	if reopened.find(raw.ID).State != "completed" || !keys["jpg-key"] || !keys["dng-key"] {
+		t.Fatalf("restart-completed job not queued for its album: %v", keys)
+	}
+}

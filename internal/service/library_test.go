@@ -51,26 +51,89 @@ func TestAssetIdentifierIsStoredAndValidated(t *testing.T) {
 	}
 }
 
-// Issue #73: a failed job must not block importing the same media again.
+// sealContent imports content like importWith and returns the seal reply.
+func sealContent(t *testing.T, e *Engine, asset, content string) (*Job, map[string]any) {
+	t.Helper()
+	r := Request{Account: "a@example.com", Quality: "original", Asset: asset, Resources: []Resource{{Name: "photo.jpg", Size: int64(len(content))}}}
+	v, err := e.begin(r, "photos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := e.find(v.(map[string]any)["id"].(string))
+	if err = e.appendChunk(j, Request{Index: 0, Offset: 0, Data: []byte(content)}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := e.seal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j, reply.(map[string]any)
+}
+
+// Issue #73: a failed job must not block importing the same media again. A job that
+// used up its retries is revived with its staged files and committed parts.
 func TestFailedJobDoesNotBlockReimport(t *testing.T) {
 	e := newEngine(t, nil)
-	first := importWith(t, e, "asset-1", "same")
+	first := importWith(t, e, "", "same")
 	first.State = "failed"
 	first.Error = "upload_failed_check_account_and_network"
-	second := importWith(t, e, "", "same")
-	if second.State != "pending" {
-		t.Fatalf("re-import was cancelled as a duplicate of a failed job: %s", second.State)
+	first.Attempts = 4
+	first.Parts = map[string]string{"photo.jpg": "kept"}
+	second, reply := sealContent(t, e, "asset-1", "same")
+	if second.State != "cancelled" || reply["id"] != first.ID || reply["duplicate"] != true {
+		t.Fatalf("re-import did not reuse the failed job: %s %v", second.State, reply)
 	}
-	if first.State != "cancelled" || first.Error != "superseded" {
-		t.Fatalf("failed job not superseded: %s/%s", first.State, first.Error)
+	if first.State != "pending" || first.Attempts != 0 || first.Error != "" || first.Parts["photo.jpg"] != "kept" {
+		t.Fatalf("failed job not revived: %s/%s attempts=%d parts=%v", first.State, first.Error, first.Attempts, first.Parts)
 	}
-	if second.Asset != "asset-1" {
-		t.Fatalf("library link not carried over: %q", second.Asset)
+	if first.Asset != "asset-1" {
+		t.Fatalf("library link not carried over: %q", first.Asset)
 	}
 	// A pending or completed job still deduplicates.
 	third := importWith(t, e, "", "same")
 	if third.State != "cancelled" {
 		t.Fatalf("duplicate of a pending job queued again: %s", third.State)
+	}
+}
+
+// A failed job whose staged files are gone is replaced by the new import, which keeps
+// the parts it had committed.
+func TestFailedJobWithoutFilesIsReplaced(t *testing.T) {
+	e := newEngine(t, nil)
+	first := importWith(t, e, "asset-1", "same")
+	first.State = "failed"
+	first.Error = "upload_failed_check_account_and_network"
+	first.Parts = map[string]string{"photo.jpg": "kept"}
+	if err := os.RemoveAll(e.jobDir(first.ID)); err != nil {
+		t.Fatal(err)
+	}
+	second, reply := sealContent(t, e, "", "same")
+	if second.State != "pending" || reply["id"] != second.ID {
+		t.Fatalf("re-import not queued: %s %v", second.State, reply)
+	}
+	if first.State != "cancelled" || first.Error != "superseded" {
+		t.Fatalf("failed job not superseded: %s/%s", first.State, first.Error)
+	}
+	if second.Asset != "asset-1" || second.Parts["photo.jpg"] != "kept" {
+		t.Fatalf("link or parts not carried over: %q %v", second.Asset, second.Parts)
+	}
+}
+
+// An uncertain commit may already be in Google Photos: a new import (an automatic
+// backup request) must not resend it. Only Retry in Pixel does.
+func TestUncertainFailureIsNotResentByReimport(t *testing.T) {
+	for _, code := range []string{"commit_outcome_unknown", "remote_live_photo_component_exists"} {
+		e := newEngine(t, nil)
+		first := importWith(t, e, "asset-1", "same")
+		first.State = "failed"
+		first.Error = code
+		second, reply := sealContent(t, e, "", "same")
+		if second.State != "cancelled" || reply["id"] != first.ID {
+			t.Fatalf("%s: re-import queued a new upload: %s %v", code, second.State, reply)
+		}
+		if first.State != "failed" || first.Error != code {
+			t.Fatalf("%s: uncertain job was changed: %s/%s", code, first.State, first.Error)
+		}
 	}
 }
 
@@ -143,6 +206,46 @@ func TestCommittedPartsAreSkippedOnRetry(t *testing.T) {
 	}
 	if j.State != "completed" || j.MediaKey != "jpg-key" {
 		t.Fatalf("retry did not complete with the first key: %s %q", j.State, j.MediaKey)
+	}
+}
+
+// A restart while committing normally makes the outcome unknown. When every RAW+JPEG
+// part had already recorded its commit, the job is complete.
+func TestRestartAfterAllPartsCommittedCompletes(t *testing.T) {
+	e := newEngine(t, nil)
+	v, err := e.begin(Request{Account: "a", Quality: "original", Asset: "raw-1", Resources: []Resource{{"preview.jpg", 1}, {"original.dng", 1}}}, "photos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := e.find(v.(map[string]any)["id"].(string))
+	for i := range j.Resources {
+		if err := e.appendChunk(j, Request{Index: i, Offset: 0, Data: []byte{byte('a' + i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = e.seal(j); err != nil {
+		t.Fatal(err)
+	}
+	other := importWith(t, e, "", "other")
+	j.State, other.State = "committing", "committing"
+	j.Parts = map[string]string{"preview.jpg": "jpg-key", "original.dng": "dng-key"}
+	other.Parts = map[string]string{"photo.jpg": "only"}
+	if err = e.save(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(e.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reopened.find(j.ID)
+	if got.State != "completed" || got.MediaKey != "jpg-key" || got.Completed == 0 {
+		t.Fatalf("all parts committed but not completed: %s %q", got.State, got.MediaKey)
+	}
+	if _, ok := reopened.uploaded["raw-1"]; !ok {
+		t.Fatal("completed job not recorded as uploaded")
+	}
+	if o := reopened.find(other.ID); o.State != "failed" || o.Error != "commit_outcome_unknown" {
+		t.Fatalf("single-part commit outcome must stay unknown: %s/%s", o.State, o.Error)
 	}
 }
 

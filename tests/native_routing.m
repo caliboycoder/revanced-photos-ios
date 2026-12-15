@@ -137,18 +137,28 @@ int main(void) {
         local.isLocked = YES;
         [grid backupLocalAssets:@[ local ]];
         Drain(3, 2);
+        assert([GSNativeRoutingSnapshot()[@"lastError"]
+            isEqual:@"Locked Folder items stay private and are not uploaded by Pixel."]);
+        // A locked item is skipped without blocking the rest of the selection.
+        PHSLocalAsset *unlocked = [PHSLocalAsset new];
+        unlocked.phAsset = [PHAsset new];
+        [behavior backupLocalAssets:@[ local, unlocked ]];
+        Drain(4, 2);
+        assert(importedCount == 4 && originalCount == 2 &&
+               !GSNativeRoutingSnapshot()[@"lastError"]);
+        assert([GSNativeRoutingSnapshot()[@"lockedSkipped"] unsignedIntegerValue] == 2);
         local.isLocked = NO;
         selected = @"other@example.com";
         [behavior backupLocalAssets:@[ local ]];
-        Drain(3, 3);
+        Drain(4, 3);
         selected = @"destination@example.com";
         failExport = YES;
         [behavior backupLocalAssets:@[ local ]];
-        Drain(3, 4);
-        assert(importedCount == 3 && originalCount == 2 && GSNativeRoutingSnapshot()[@"lastError"]);
+        Drain(4, 4);
+        assert(importedCount == 4 && originalCount == 2 && GSNativeRoutingSnapshot()[@"lastError"]);
         failExport = NO;
         [behavior backupLocalAssets:@[ local ]];
-        Drain(4, 4);
+        Drain(5, 4);
         assert(!GSNativeRoutingSnapshot()[@"lastError"]);
         // Changing the identity, selected account, destination, or toggle during
         // PhotoKit export must not import even the first asset (nor later assets).
@@ -176,8 +186,8 @@ int main(void) {
             GSSetNativeRouting(YES, selected);
             duringExport = change;
             [behavior backupLocalAssets:@[ local, local.phAsset ]];
-            Drain(4, ++failed);
-            assert(importedCount == 4 && originalCount == 2);
+            Drain(5, ++failed);
+            assert(importedCount == 5 && originalCount == 2);
             assert(![NSFileManager.defaultManager fileExistsAtPath:exportDirectory.path]);
         }
         duringExport = nil;
@@ -185,19 +195,19 @@ int main(void) {
         selected = @"destination@example.com";
         GSSetNativeRouting(YES, selected);
         [grid backupLocalAssets:@[ local ]];
-        Drain(5, failed);
+        Drain(6, failed);
         assert(!GSNativeRoutingSnapshot()[@"lastError"]);
         // A missing initial identity is rejected before starting any export.
         identity = @"";
         exportDirectory = nil;
         [behavior backupLocalAssets:@[ local ]];
-        Drain(5, ++failed);
+        Drain(6, ++failed);
         assert(!exportDirectory);
         GSSetNativeRouting(NO, nil);
         [behavior backupLocalAssets:@[ local ]];
-        assert(originalCount == 3 && importedCount == 5);
+        assert(originalCount == 3 && importedCount == 6);
         NSLog(@"PASS silent manual import, batch, original policy, account binding, invalid/locked "
-              @"assets, export failure, recovery and no native fallback");
+              @"assets, partial locked selection, export failure, recovery and no native fallback");
         return 0;
     }
 }

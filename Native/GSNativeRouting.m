@@ -73,8 +73,13 @@ static BOOL GSImportAuthorized(NSString *account, NSString *identity) {
     });
     return authorized && [GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"] isEqual:account];
 }
+// Locked Folder media stays private: Pixel cannot upload into the server-side Locked
+// Folder and must not publish it to the main library.
+static NSString *const GSLockedFolderMessage =
+    @"Locked Folder items stay private and are not uploaded by Pixel.";
 static void GSRoute(id localAssets) {
     NSMutableArray *assets = [NSMutableArray array];
+    NSUInteger locked = 0;
     BOOL valid =
         [localAssets isKindOfClass:NSArray.class] || [localAssets isKindOfClass:NSSet.class];
     if (valid)
@@ -84,8 +89,9 @@ static void GSRoute(id localAssets) {
                 asset = local;
             else if ([local isKindOfClass:NSClassFromString(@"PHSLocalAsset")]) {
                 if (((BOOL(*)(id, SEL))objc_msgSend)(local, NSSelectorFromString(@"isLocked"))) {
-                    valid = NO;
-                    break;
+                    // Skip it; the rest of the selection is still backed up.
+                    locked++;
+                    continue;
                 }
                 asset = ((id(*)(id, SEL))objc_msgSend)(local, NSSelectorFromString(@"phAsset"));
             }
@@ -99,9 +105,14 @@ static void GSRoute(id localAssets) {
     GSInitializeImport();
     @synchronized(GSImportLock) {
         GSImportStatus[@"actions"] = @([GSImportStatus[@"actions"] unsignedIntegerValue] + 1);
+        if (locked)
+            GSImportStatus[@"lockedSkipped"] =
+                @([GSImportStatus[@"lockedSkipped"] unsignedIntegerValue] + locked);
     }
     if (!valid || !assets.count) {
-        GSImportResult(@"The selected photos could not be retrieved.", 0);
+        GSImportResult(valid && locked ? GSLockedFolderMessage
+                                       : @"The selected photos could not be retrieved.",
+                       0);
         return;
     }
     NSString *account = [GSNativeRoutingAccount() copy];
