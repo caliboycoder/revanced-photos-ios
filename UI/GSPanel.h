@@ -11,3 +11,7 @@ FOUNDATION_EXPORT void GSPresent(UIViewController *host);
 FOUNDATION_EXPORT void GSInstallButton(UIWindow *window);
 @interface GSUploadActivity : UIActivity
 @end
+
+FOUNDATION_EXPORT UIBarButtonItem *GSPanelDoneButton(UIViewController *controller);
+// Done for pages pushed above the panel (album pickers): closes the whole panel.
+FOUNDATION_EXPORT UIBarButtonItem *GSPanelDoneButton(UIViewController *controller);

@@ -5,6 +5,9 @@
 #import "../Media/GSExporter.h"
 #import "../Media/GSBatchImport.h"
 #import "GSAlbumPicker.h"
+#import "GSAlbumManagement.h"
+#import "GSAlbumStatus.h"
+#import "GSCloudAlbumPicker.h"
 #import "../Native/GSNativeAccount.h"
 #import "../Native/GSAccountConnection.h"
 #if !GS_JAILED
@@ -53,6 +56,8 @@
 @interface GSPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSArray *jobs;
 @property (nonatomic, strong) NSDictionary *accounts;
+// Google Photos album destination of the selected account (Uploads page only).
+@property (nonatomic, strong) NSDictionary *albumSnapshot;
 @property (nonatomic, strong) NSMutableDictionary *options;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic) BOOL busy;
@@ -142,6 +147,117 @@ static const NSUInteger GSHistoryShown = 100;
         self.navigationItem.rightBarButtonItems[1].title =
             self.settingsMode ? GSL(@"Uploads") : GSL(@"Settings");
 }
+#pragma mark - Google Photos album destination
+- (void)saveAlbumDestination:(NSDictionary *)settings account:(NSString *)account {
+    if (self.busy || ![self.accounts[@"selected"] isEqual:account])
+        return;
+    [self request:@{@"op" : @"album_configure", @"account" : account, @"album" : settings}];
+}
+- (void)chooseAlbumDestination {
+    NSString *account = self.accounts[@"selected"];
+    if (!account.length) {
+        [self message:GS_ACCOUNT_HELP];
+        return;
+    }
+    if (!self.albumSnapshot) {
+        [self message:GSL(@"Album status is unavailable. Try again shortly.")];
+        return;
+    }
+    NSDictionary *settings = self.albumSnapshot[@"settings"] ?: @{};
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:GSL(@"Album destination")
+                         message:
+                             GSL(@"New destinations apply to newly queued media. Disabling album "
+                                 @"assignment pauses pending album tasks; uploads continue.")
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak GSPanel *weakSelf = self;
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:GSL(@"Do not add to an album")
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction *action) {
+                                     NSMutableDictionary *disabled = [settings mutableCopy];
+                                     disabled[@"enabled"] = @NO;
+                                     [weakSelf saveAlbumDestination:disabled account:account];
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:GSL(@"Existing Album")
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction *action) {
+                                     GSPanel *panel = weakSelf;
+                                     if (!panel)
+                                         return;
+                                     NSString *selectedKey = settings[@"albumKey"];
+                                     if (!selectedKey.length)
+                                         selectedKey =
+                                             panel.albumSnapshot[@"resolvedAlbumKey"] ?: @"";
+                                     GSCloudAlbumPicker *picker = [[GSCloudAlbumPicker alloc]
+                                         initWithAccount:account
+                                              selectedID:selectedKey
+                                               selection:^(NSString *key, NSString *name) {
+                                                   [weakSelf saveAlbumDestination:@{
+                                                       @"enabled" : @YES,
+                                                       @"mode" : @"existing",
+                                                       @"albumKey" : key,
+                                                       @"name" : name ?: @""
+                                                   }
+                                                                          account:account];
+                                               }];
+                                     [panel.navigationController pushViewController:picker
+                                                                           animated:YES];
+                                 }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Create New Album")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [weakSelf createAlbumDestinationForAccount:account];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self sheet:sheet];
+}
+- (void)createAlbumDestinationForAccount:(NSString *)account {
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:GSL(@"Create New Album")
+                                            message:GSL(@"Will be created after uploads finish.")
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = GSL(@"New album name");
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    __weak GSPanel *weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    [alert
+        addAction:
+            [UIAlertAction
+                actionWithTitle:GSL(@"Save")
+                          style:UIAlertActionStyleDefault
+                        handler:^(UIAlertAction *save) {
+                            NSString *name =
+                                [weakAlert.textFields.firstObject.text
+                                    stringByTrimmingCharactersInSet:
+                                        NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                                    ?: @"";
+                            NSMutableCharacterSet *invalid =
+                                [NSMutableCharacterSet characterSetWithCharactersInString:@"\n\r"];
+                            [invalid addCharactersInRange:NSMakeRange(0, 1)];
+                            if (!name.length ||
+                                [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 200 ||
+                                [name rangeOfCharacterFromSet:invalid].location != NSNotFound) {
+                                [weakSelf
+                                    message:GSL(@"Enter a short album name without line breaks.")];
+                                return;
+                            }
+                            [weakSelf saveAlbumDestination:@{
+                                @"enabled" : @YES,
+                                @"mode" : @"create",
+                                @"name" : name
+                            }
+                                                   account:account];
+                        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)chooseLanguage {
     UIAlertController *sheet =
         [UIAlertController alertControllerWithTitle:GSL(@"Language")
@@ -216,6 +332,13 @@ static const NSUInteger GSHistoryShown = 100;
     else
         [self dismissViewControllerAnimated:YES completion:nil];
 }
+// Closes the whole flow from any pushed page (GSPanelDoneButton).
+- (void)closeAll {
+    if (self.activityCompletion)
+        self.activityCompletion();
+    else
+        [self dismissViewControllerAnimated:YES completion:nil];
+}
 - (BOOL)isInteractingWithTable {
     return self.tableView.tracking || self.tableView.dragging || self.tableView.decelerating;
 }
@@ -225,13 +348,20 @@ static const NSUInteger GSHistoryShown = 100;
     CGFloat delta =
         anchor ? table.contentOffset.y - [table rectForRowAtIndexPath:anchor].origin.y : 0;
     CGPoint offset = table.contentOffset;
-    if (![self.tableLanguage isEqual:GSLanguage()] ||
-        table.numberOfSections != [self numberOfSectionsInTableView:table]) {
+    NSInteger queue = self.queueSection;
+    // A group other than the history can change its row count (Album status appears
+    // once a destination is set). Reconfiguring rows then throws "Invalid update", so
+    // reload everything when that happens.
+    BOOL rowsChanged = table.numberOfSections != [self numberOfSectionsInTableView:table];
+    for (NSInteger section = 0; !rowsChanged && section < table.numberOfSections; section++)
+        if (section != queue && [table numberOfRowsInSection:section] !=
+                                    [self tableView:table numberOfRowsInSection:section])
+            rowsChanged = YES;
+    if (![self.tableLanguage isEqual:GSLanguage()] || rowsChanged) {
         [table reloadData];
         self.tableLanguage = GSLanguage();
     } else {
         // Reconfigure existing cells so an in-flight UISwitch animation survives status polls.
-        NSInteger queue = self.queueSection;
         if ([table numberOfRowsInSection:queue] != [self tableView:table
                                                        numberOfRowsInSection:queue])
             [UIView performWithoutAnimation:^{
@@ -296,6 +426,12 @@ static const NSUInteger GSHistoryShown = 100;
                     [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
                 cursor = following > cursor && jobs.count < GSHistoryShown ? following : -1;
             } while (cursor >= 0);
+        // Album status is optional: a failed album query must not hide upload status.
+        NSString *albumAccount = accounts[@"selected"];
+        NSDictionary *album =
+            !self.settingsMode && options && [albumAccount length]
+                ? GSRequest(@{@"op" : @"album_status", @"account" : albumAccount}, nil)
+                : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             self.refreshing = NO;
             // A poll completing during a gesture is superseded by the next idle poll.
@@ -311,8 +447,10 @@ static const NSUInteger GSHistoryShown = 100;
                 return;
             }
             BOOL changed = ![self.accounts isEqual:accounts] || ![self.options isEqual:options] ||
-                           ![self.jobs isEqual:jobs] || ![self.stats isEqual:stats];
+                           ![self.jobs isEqual:jobs] || ![self.stats isEqual:stats] ||
+                           (self.albumSnapshot != album && ![self.albumSnapshot isEqual:album]);
             self.stats = [stats isKindOfClass:NSDictionary.class] ? stats : nil;
+            self.albumSnapshot = [album isKindOfClass:NSDictionary.class] ? album : nil;
             NSString *previousStatus = self.statusText, *previousLanguage = self.statusLanguage;
             self.accounts = accounts;
             self.options = [options mutableCopy];
@@ -370,13 +508,26 @@ static const NSUInteger GSHistoryShown = 100;
 // Library, Upload settings, Queue management, Upload history, Updates, Diagnostics,
 // Developer. controlSections are the groups before the upload history.
 - (NSArray<NSDictionary *> *)controlSections {
-    if (!self.settingsMode)
-        return @[ @{
-            @"title" : GSL(@"Uploads"),
-            @"rows" : @[ @14, @20, @17, @18 ],
-            @"footer" : [GSL(@"For large batches, choose an album. The photo picker is limited to "
-                             @"100 items per selection.\n") stringByAppendingString:GS_QUEUED_HELP]
-        } ];
+    if (!self.settingsMode) {
+        // Album status appears once a destination is set or album work needs attention.
+        BOOL albumStatus = [self.albumSnapshot[@"settings"][@"enabled"] boolValue] ||
+                           (self.albumSnapshot && GSAlbumHasIssues(self.albumSnapshot));
+        return @[
+            @{
+                @"title" : GSL(@"Uploads"),
+                @"rows" : @[ @14, @20, @17, @18 ],
+                @"footer" :
+                    [GSL(@"For large batches, choose an album. The photo picker is limited to "
+                         @"100 items per selection.\n") stringByAppendingString:GS_QUEUED_HELP]
+            },
+            @{
+                @"title" : GSL(@"Album"),
+                @"rows" : albumStatus ? @[ @29, @30 ] : @[ @29 ],
+                @"footer" : GSL(@"The destination applies to newly queued media. Existing tasks "
+                                @"keep their original album.")
+            }
+        ];
+    }
     NSMutableArray *groups = [NSMutableArray array];
     NSArray *accountRows = @[ @13, @6, @7 ];
     if (GSIsGooglePhotos())
@@ -638,7 +789,9 @@ static const NSUInteger GSHistoryShown = 100;
             GSL(@"Keep uploading in the background"),
             GSL(@"Hide storage offers"),
             GSL(@"Check for updates"),
-            GSL(@"Not uploaded by Pixel")
+            GSL(@"Not uploaded by Pixel"),
+            GSL(@"Album destination"),
+            GSL(@"Album status")
         ];
         NSArray *icons = @[
             @"photo",
@@ -669,7 +822,9 @@ static const NSUInteger GSHistoryShown = 100;
             @"arrow.up.circle",
             @"eye.slash",
             @"arrow.down.circle",
-            @"arrow.triangle.2.circlepath.icloud"
+            @"arrow.triangle.2.circlepath.icloud",
+            @"rectangle.stack.badge.plus",
+            @"waveform.path.ecg"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -677,6 +832,32 @@ static const NSUInteger GSHistoryShown = 100;
         if (control == 17)
             cell.detailTextLabel.text =
                 GSL(@"Upload an entire album; browse folders to choose an album.");
+        if (control == 29) {
+            NSDictionary *settings = self.albumSnapshot[@"settings"];
+            cell.detailTextLabel.text =
+                !self.albumSnapshot ? GSL(@"Album status is unavailable. Try again shortly.")
+                : ![settings[@"enabled"] boolValue]
+                    ? GSL(@"Do not add to an album")
+                    : [NSString stringWithFormat:@"%@ - %@",
+                                                 ([settings[@"mode"] isEqual:@"create"] &&
+                                                  ![self.albumSnapshot[@"resolvedAlbumKey"] length])
+                                                     ? GSL(@"Create New Album")
+                                                     : GSL(@"Existing Album"),
+                                                 [settings[@"name"] length]
+                                                     ? settings[@"name"]
+                                                     : GSL(@"Selected album")];
+        }
+        if (control == 30) {
+            NSDictionary *statuses = @{
+                @"Disabled" : GSL(@"Disabled"),
+                @"Waiting" : GSL(@"Waiting"),
+                @"Uploading" : GSL(@"Uploading"),
+                @"Adding to album" : GSL(@"Adding to album"),
+                @"Completed" : GSL(@"Completed"),
+                @"Failed" : GSL(@"Needs attention")
+            };
+            cell.detailTextLabel.text = statuses[self.albumSnapshot[@"status"]] ?: GSL(@"Loading…");
+        }
         if (control == 18) {
             BOOL active = [GSBatchImportSnapshot()[@"active"] boolValue];
             cell.textLabel.textColor =
@@ -1086,6 +1267,22 @@ static const NSUInteger GSHistoryShown = 100;
     snapshot[@"runtime"] = GSEmbeddedRuntimeSnapshot();
     snapshot[@"sideloadIdentity"] = GSSideloadIdentitySnapshot();
 #endif
+    NSString *account = [self.accounts[@"selected"] copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *album =
+            account.length ? GSRequest(@{@"op" : @"album_status", @"account" : account}, nil) : nil;
+        snapshot[@"album"] =
+            album
+                ? @{@"available" : @YES,
+                    @"report" : GSAlbumDiagnosticReport(album)}
+                : @{@"available" : @NO};
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.viewIfLoaded.window && !self.presentedViewController)
+                [self shareUploadDiagnostics:snapshot];
+        });
+    });
+}
+- (void)shareUploadDiagnostics:(NSDictionary *)snapshot {
     NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot
                                                    options:NSJSONWritingPrettyPrinted
                                                      error:nil];
@@ -1212,6 +1409,18 @@ static const NSUInteger GSHistoryShown = 100;
         }
         if (control == 17) {
             [self chooseAlbum];
+            return;
+        }
+        if (control == 29) {
+            [self chooseAlbumDestination];
+            return;
+        }
+        if (control == 30) {
+            NSString *account = self.accounts[@"selected"];
+            if (account.length)
+                [self.navigationController
+                    pushViewController:[GSAlbumManagement diagnosticsForAccount:account]
+                              animated:YES];
             return;
         }
         if (control == 20) {
@@ -1728,6 +1937,15 @@ static const NSUInteger GSMaxFolderFiles = 20000;
 }
 @end
 
+UIBarButtonItem *GSPanelDoneButton(UIViewController *controller) {
+    UIViewController *root = controller.navigationController.viewControllers.firstObject;
+    if (![root isKindOfClass:GSPanel.class])
+        return nil;
+    return [[UIBarButtonItem alloc] initWithTitle:GSL(@"Done")
+                                            style:UIBarButtonItemStyleDone
+                                           target:root
+                                           action:@selector(closeAll)];
+}
 void GSPresent(UIViewController *host) {
     if (!host)
         return;

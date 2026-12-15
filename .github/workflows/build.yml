@@ -33,6 +33,7 @@ jobs:
       - run: python3 -m pip install clang-format==18.1.8 black==25.1.0
       - run: python3 scripts/format.py --check
       - run: bash scripts/test-core.sh
+      - run: python3 scripts/test_ios_minimum.py
   livecontainer:
     name: LiveContainer dylib
     # Intel runner: GitHub's arm64 macOS pool often never picks the job up. The
@@ -88,6 +89,8 @@ jobs:
         run: bash scripts/package.sh jailed
       - name: Verify dylib
         run: python3 scripts/verify-package.py jailed
+      - name: Verify deployment target against build configuration
+        run: python3 scripts/verify-ios-minimum.py packages/jailed/GunshotJailed.dylib --makefile Jailed/Makefile
       - name: Release metadata
         if: steps.tag.outputs.tag != ''
         env:
