@@ -28,7 +28,7 @@ It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed
   - The queue limit applies only to unfinished jobs, preserving completion history and deduplication across libraries of 10,000+ items.
 - **Full Fidelity & Live Photo Support**:
   - Exports the current full-size PhotoKit rendition without additional re-encoding, preserving edits, portrait effects, and camera crops.
-  - Uploads both the edited JPEG/HEIC and original RAW for RAW+JPEG assets, preserves RAW-only assets, and pairs the matching still and video components of **Live Photos**.
+  - Uploads both the edited JPEG/HEIC and original RAW for RAW+JPEG assets, uploads RAW-only (ProRAW) assets with their rendered image, and pairs the matching still and video components of **Live Photos**.
 - **Native UI Integration**:
   - Integrates the "Pixel settings" menu directly into the Google Photos profile sheet.
   - Optional banner to display the authentic Google Pixel "Unlimited storage" badge.
@@ -65,8 +65,8 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 
 | Fix | Upstream issue |
 | :--- | :--- |
-| A new import of an item whose earlier upload failed replaces the failed job instead of being rejected as a duplicate. | [#73](https://github.com/tqmane/gunshot/issues/73) |
-| Retrying a RAW+JPEG upload skips the part that was already saved. | [#74](https://github.com/tqmane/gunshot/issues/74) |
+| A new import of an item whose earlier upload failed retries the failed job (keeping its copied files and any part already saved) instead of being rejected as a duplicate. A job whose last commit has an unknown outcome is not resent automatically, to avoid a duplicate in Google Photos; use Retry in Pixel. | [#73](https://github.com/tqmane/gunshot/issues/73) |
+| Retrying a RAW+JPEG upload skips the part that was already saved; if the app closed after both parts were saved, the job is completed instead of reported as an unknown outcome. | [#74](https://github.com/tqmane/gunshot/issues/74) |
 | A failed config load closes the upload engine instead of leaking it. | [#75](https://github.com/tqmane/gunshot/issues/75) |
 | Initializer hooks keep correct ownership, paging stops on a bad cursor, exports time out after 15 minutes, and the embedded service retries its start-up. | [#77](https://github.com/tqmane/gunshot/issues/77) |
 | Leaving the app or a network drop no longer restarts a running upload from zero at once: it continues for 20 seconds and then pauses without using a retry. Wi-Fi only still applies immediately. | — |
@@ -77,6 +77,9 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 | Large libraries: with thousands of jobs in the history, uploads slowed down until Clear completed history, because the status row and Problems re-read the whole history every 2-3 seconds. They now read a summary and the newest 100 jobs; up to 8 uploads can run at once (was 4). | — |
 | Large libraries: "Upload all" copied every original into the queue far faster than uploads finished, which could fill the iPhone's storage; it now prepares more only while fewer than 40 items (1 GB) are waiting. Check with Google redraws at most twice a second and no longer restarts every thumbnail on each item. | — |
 | Automatic backups failed with "items can't be backed up": the routing account and Google's sign-in email were compared as exact text, so a difference in capital letters refused every backup. They are now compared ignoring case, and diagnostics record which account check failed. | — |
+| ProRAW photos and some edited or imported photos stayed in Google Photos' "items to back up" after Pixel uploaded them: Google Photos recognises a photo by PhotoKit's current rendered image, not the stored file. Pixel now uploads the rendered image with the DNG (ProRAW), or the rendering instead of the stored file when they differ; items uploaded earlier are re-exported once and only the missing bytes are sent. Check with Google also checks the rendered image. Ported from [tanvirbinzahid/gunshot_ios_](https://github.com/tanvirbinzahid/gunshot_ios_). | — |
+| Automatic backup rescans of an item Google Photos does not recognise exported and re-uploaded it each time. Each finished upload is now remembered per photo version, so rescans reuse it (an edit makes a new version). Diagnostics count which bytes Google Photos fingerprints (counts only). Ported from tanvirbinzahid/gunshot_ios_. | — |
+| Locked Folder items failed with a generic error, and one in a manual selection failed the whole selection. They now stay private with the reason "Locked Folder items stay private and are not uploaded by Pixel", and the rest of the selection is uploaded. Ported from tanvirbinzahid/gunshot_ios_. | — |
 | Check for updates shows "Up to date" and errors as pop-ups (they were shown in the status line, which the next refresh replaced). | — |
 | Test builds pinned to a test release did not see the main release after a merge; they now take the newer of the two. | — |
 | The first test build crashed while LiveContainer loaded the tweak (an Objective-C `+load` method). Fixed, and CI now rejects any `+load` in the dylib. | — |

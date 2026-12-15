@@ -10,6 +10,8 @@ static NSUInteger Queued, Written;
 static BOOL IncludeUnreadable;
 static atomic_int ActiveExports, PeakExports;
 static NSArray *ExpectedResources;
+static BOOL ResourceDiffers; // The stored photo is not PhotoKit's current rendering.
+static atomic_int RenderRequests;
 static NSArray *FixtureResources;
 static BOOL RejectAppend;
 static NSMutableArray<NSMutableData *> *Received;
@@ -56,6 +58,33 @@ static NSData *OriginalBytes(BOOL movie) {
 @end
 @implementation PHAssetResourceRequestOptions
 @end
+// PhotoKit's current rendering, which Google Photos fingerprints.
+@interface PHImageRequestOptions : NSObject
+@property (nonatomic) NSInteger version, deliveryMode;
+@property (nonatomic) BOOL networkAccessAllowed;
+@end
+@implementation PHImageRequestOptions
+@end
+@interface PHImageManager : NSObject
+@end
+@implementation PHImageManager
++ (instancetype)defaultManager {
+    return [self new];
+}
+- (int32_t)requestImageDataAndOrientationForAsset:(PHAsset *)asset
+                                          options:(PHImageRequestOptions *)options
+                                    resultHandler:(void (^)(NSData *, NSString *, uint32_t,
+                                                            NSDictionary *))handler {
+    assert(!NSThread.isMainThread);
+    assert(options.version == 0 && options.deliveryMode == 1 && options.networkAccessAllowed);
+    // Only still, non-Live photos are rendered.
+    assert(asset.mediaType == PHAssetMediaTypeImage &&
+           !(asset.mediaSubtypes & PHAssetMediaSubtypePhotoLive));
+    atomic_fetch_add(&RenderRequests, 1);
+    handler(OriginalBytes(NO), @"public.heic", 1, nil);
+    return 1;
+}
+@end
 @implementation PHAssetResourceManager
 + (instancetype)defaultManager {
     static id manager;
@@ -83,12 +112,15 @@ static NSData *OriginalBytes(BOOL movie) {
     assert([url.lastPathComponent isEqual:resource.originalFilename]);
     Written++;
     NSError *error = nil;
-    [OriginalBytes(resource.type == PHAssetResourceTypePairedVideo ||
-                   resource.type == PHAssetResourceTypeFullSizePairedVideo ||
-                   resource.type == PHAssetResourceTypeVideo ||
-                   resource.type == PHAssetResourceTypeFullSizeVideo) writeToURL:url
-                                                                         options:0
-                                                                           error:&error];
+    BOOL movie = resource.type == PHAssetResourceTypePairedVideo ||
+                 resource.type == PHAssetResourceTypeFullSizePairedVideo ||
+                 resource.type == PHAssetResourceTypeVideo ||
+                 resource.type == PHAssetResourceTypeFullSizeVideo;
+    NSMutableData *bytes = [OriginalBytes(movie) mutableCopy];
+    if (ResourceDiffers && !movie &&
+        ![resource.uniformTypeIdentifier isEqual:@"com.adobe.raw-image"])
+        ((uint8_t *)bytes.mutableBytes)[bytes.length - 1] ^= 0xff;
+    [bytes writeToURL:url options:0 error:&error];
     completion(error);
 }
 @end
@@ -267,8 +299,21 @@ int main(void) {
             raw.unreadable = YES;
             CheckRendition(@[ raw, jpeg ], PHAssetMediaTypeImage, NO, nil);
             raw.unreadable = NO;
-            CheckRendition(@[ raw ], PHAssetMediaTypeImage, NO, @[ @"original.DNG" ]);
+            // ProRAW: the rendered current image (what Google Photos fingerprints) and the DNG.
+            CheckRendition(@[ raw ], PHAssetMediaTypeImage, NO,
+                           @[ @"original.heic", @"original.DNG" ]);
             CheckRendition(@[ jpeg, edited ], PHAssetMediaTypeImage, NO, @[ @"edited.HEIC" ]);
+            // A stored photo that differs from the current rendering (edited/imported) is
+            // replaced by the rendering Google Photos fingerprints, even on a name clash.
+            ResourceDiffers = YES;
+            CheckRendition(@[ Resource(PHAssetResourceTypePhoto, @"photo.JPG", @"public.jpeg") ],
+                           PHAssetMediaTypeImage, NO, @[ @"photo.heic" ]);
+            CheckRendition(@[ Resource(PHAssetResourceTypePhoto, @"same.HEIC", @"public.heic") ],
+                           PHAssetMediaTypeImage, NO, @[ @"same.heic" ]);
+            // RAW+JPEG: the rendering replaces the JPEG; the DNG stays.
+            CheckRendition(@[ raw, jpeg ], PHAssetMediaTypeImage, NO,
+                           @[ @"original.heic", @"original.DNG" ]);
+            ResourceDiffers = NO;
             CheckRendition(@[ jpeg, movie, editedMovie, edited ], PHAssetMediaTypeImage, YES,
                            @[ @"edited.HEIC", @"edited.MOV" ]);
             CheckRendition(@[ jpeg, movie, edited ], PHAssetMediaTypeImage, YES, nil);
@@ -315,7 +360,9 @@ int main(void) {
         });
         assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
                0);
-        NSLog(@"PASS 60 HEIC/HEIF originals, Live Photo resources, exact IPC bytes/timestamp, "
+        assert(atomic_load(&RenderRequests) > 0);
+        NSLog(@"PASS rendered image for ProRAW and edited photos; 60 HEIC/HEIF originals, Live "
+              @"Photo resources, exact IPC bytes/timestamp, "
               @"unreadable original isolation and bounded concurrent native exports");
     }
 }

@@ -321,5 +321,6 @@
   "Preparation stopped: not enough free space on this iPhone. Pixel keeps a copy of each file until it is uploaded. Free up space, then select the remaining items.": "Đã dừng chuẩn bị: iPhone này không đủ dung lượng trống. Pixel giữ một bản sao của mỗi tệp cho đến khi tải lên xong. Hãy giải phóng dung lượng rồi chọn các mục còn lại.",
   "Code:": "Mã:",
   "Skipped %lu empty (0 KB) files: Google Photos cannot store them.": "Đã bỏ qua %lu tệp trống (0 KB): Google Photos không thể lưu các tệp này.",
-  "The queue refused %lu items (Code: invalid request).": "Hàng đợi đã từ chối %lu mục (Mã: invalid request)."
+  "The queue refused %lu items (Code: invalid request).": "Hàng đợi đã từ chối %lu mục (Mã: invalid request).",
+  "Locked Folder items stay private and are not uploaded by Pixel.": "Các mục trong Thư mục khóa được giữ riêng tư và không được Pixel tải lên."
 }

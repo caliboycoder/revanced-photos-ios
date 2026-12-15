@@ -2,6 +2,7 @@
 #import "GSExporter.h"
 #import "../Shared/IPCProtocol.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/message.h>
 #include <errno.h>
 
 static PHAssetResource *GSPreferredResource(NSArray<PHAssetResource *> *resources,
@@ -31,6 +32,70 @@ static PHAssetResource *GSPrimaryOf(PHAsset *asset, NSArray<PHAssetResource *> *
 }
 PHAssetResource *GSPrimaryResource(PHAsset *asset) {
     return asset ? GSPrimaryOf(asset, [PHAssetResource assetResourcesForAsset:asset]) : nil;
+}
+// A still photo whose only original is RAW (ProRAW DNG without a JPEG/HEIC companion).
+// GSPreferredResource returns RAW only when no rendered companion exists.
+static BOOL GSIsRAWOnly(PHAsset *asset, PHAssetResource *primary) {
+    return primary && asset.mediaType == PHAssetMediaTypeImage &&
+           !(asset.mediaSubtypes & PHAssetMediaSubtypePhotoLive) &&
+           [[UTType typeWithIdentifier:primary.uniformTypeIdentifier]
+               conformsToType:UTTypeRAWImage];
+}
+BOOL GSAssetIsRAWOnly(PHAsset *asset) {
+    return asset && GSIsRAWOnly(asset, GSPrimaryResource(asset));
+}
+// Google Photos decides whether a photo is backed up by the SHA-1 of PhotoKit's
+// current rendered image data. For most photos that equals the stored file; for
+// ProRAW and some edited or imported photos it does not, so those exact bytes must
+// be uploaded for Google Photos to recognise the item. Looked up at run time so the
+// test fixtures need no image manager.
+// Worker threads only: the result handler may be delivered on the main queue.
+NSData *GSRenderedImageData(PHAsset *asset, BOOL allowNetwork, NSString **type) {
+    NSCAssert(!NSThread.isMainThread, @"Read the rendered image on a worker");
+    if (!asset || asset.mediaType != PHAssetMediaTypeImage ||
+        (asset.mediaSubtypes & PHAssetMediaSubtypePhotoLive))
+        return nil; // Videos and Live Photos keep their resource bytes.
+    Class managerClass = NSClassFromString(@"PHImageManager"),
+          optionsClass = NSClassFromString(@"PHImageRequestOptions");
+    SEL make = NSSelectorFromString(@"defaultManager"),
+        request = NSSelectorFromString(@"requestImageDataAndOrientationForAsset:options:"
+                                       @"resultHandler:");
+    id manager = [managerClass respondsToSelector:make]
+                     ? ((id(*)(id, SEL))objc_msgSend)(managerClass, make)
+                     : nil;
+    if (!optionsClass || ![manager respondsToSelector:request])
+        return nil;
+    id options = [optionsClass new];
+    [options setValue:@0 forKey:@"version"];      // PHImageRequestOptionsVersionCurrent
+    [options setValue:@1 forKey:@"deliveryMode"]; // High quality: the full image data.
+    [options setValue:@(allowNetwork) forKey:@"networkAccessAllowed"];
+    // Asynchronous with a bound: an iCloud download can stall (see GSWriteCurrentResources).
+    __block NSData *data = nil;
+    __block NSString *uti = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    void (^handler)(NSData *, NSString *, uint32_t, NSDictionary *) =
+        ^(NSData *result, NSString *kind, uint32_t orientation, NSDictionary *info) {
+            data = result;
+            uti = kind;
+            dispatch_semaphore_signal(done);
+        };
+    ((int32_t(*)(id, SEL, id, id, id))objc_msgSend)(manager, request, asset, options, handler);
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_SEC)))
+        return nil;
+    UTType *format = uti ? [UTType typeWithIdentifier:uti] : nil;
+    if (!data.length || !format.preferredFilenameExtension ||
+        [format conformsToType:UTTypeRAWImage])
+        return nil;
+    if (type)
+        *type = uti;
+    return data;
+}
+static NSURL *GSWriteRendered(NSData *data, NSString *type, NSURL *directory, NSString *stem) {
+    NSString *extension = [UTType typeWithIdentifier:type].preferredFilenameExtension;
+    NSURL *url =
+        [directory URLByAppendingPathComponent:[(stem.length ? stem : @"rendered")
+                                                   stringByAppendingPathExtension:extension]];
+    return [data writeToURL:url options:NSDataWritingWithoutOverwriting error:nil] ? url : nil;
 }
 static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *directory,
                                                  NSError **error) {
@@ -116,6 +181,38 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
             return nil;
         }
         [files addObject:url];
+    }
+    NSString *type = nil;
+    NSData *rendered = GSRenderedImageData(asset, YES, &type);
+    if (!rendered)
+        return files; // Without a rendering the stored file is uploaded, as before.
+    NSString *stem = primary.originalFilename.lastPathComponent.stringByDeletingPathExtension;
+    if (GSIsRAWOnly(asset, primary)) {
+        // ProRAW: the rendered image first (what Google Photos recognises as backed
+        // up), then the DNG; the queue uploads both as one RAW+JPEG job. Without the
+        // rendered image the DNG alone is still uploaded.
+        NSURL *url = GSWriteRendered(rendered, type, directory, stem);
+        if (url)
+            [files insertObject:url atIndex:0];
+    } else if (![rendered isEqualToData:[NSData dataWithContentsOfURL:files[0]
+                                                              options:NSDataReadingMappedIfSafe
+                                                                error:nil]]) {
+        // An edited or imported photo whose stored file is not what Google Photos
+        // fingerprints: upload the rendering, as Google Photos' own backup does.
+        [NSFileManager.defaultManager removeItemAtURL:files[0] error:nil];
+        NSURL *url = GSWriteRendered(rendered, type, directory, stem);
+        if (!url) {
+            if (error)
+                *error =
+                    [NSError errorWithDomain:@"Gunshot"
+                                        code:3
+                                    userInfo:@{
+                                        NSLocalizedDescriptionKey :
+                                            GSL(@"Original media resources are unavailable.")
+                                    }];
+            return nil;
+        }
+        files[0] = url;
     }
     return files;
 }

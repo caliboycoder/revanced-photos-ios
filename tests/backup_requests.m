@@ -27,6 +27,62 @@ static BOOL backgroundFingerprintError;
 static atomic_bool foreground = YES, online = YES, wifi = YES, charging = YES, paused = NO,
                    holdJob = NO, failJob = NO, switchDuringExport = NO;
 static PHSAccount *primaryAccount, *otherAccount;
+// Native existence fingerprints expose a SHA-1 hex digest.
+@interface GMUFingerprint : NSObject
+@property (nonatomic, copy) NSString *sha1HexDigest;
+@end
+@implementation GMUFingerprint
+@end
+static GMUFingerprint *fixtureFingerprint;
+static atomic_ulong exports;
+static atomic_bool writeExport = NO, exportRendered = NO, fixtureRAWOnly = NO;
+static NSArray *lastImported;
+static atomic_bool renderedFixture = NO;
+// PhotoKit's current rendering, which Google Photos fingerprints.
+@interface PHImageRequestOptions : NSObject
+@property (nonatomic) NSInteger version, deliveryMode;
+@property (nonatomic) BOOL networkAccessAllowed;
+@end
+@implementation PHImageRequestOptions
+@end
+@interface PHImageManager : NSObject
+@end
+@implementation PHImageManager
++ (instancetype)defaultManager {
+    return [self new];
+}
+- (int32_t)requestImageDataAndOrientationForAsset:(id)asset
+                                          options:(PHImageRequestOptions *)options
+                                    resultHandler:(void (^)(NSData *, NSString *, uint32_t,
+                                                            NSDictionary *))handler {
+    BOOL current = options.version == 0;
+    handler(atomic_load(&renderedFixture) && current
+                ? [@"rendered-bytes" dataUsingEncoding:NSUTF8StringEncoding]
+                : nil,
+            @"public.heic", 1, nil);
+    return 1;
+}
+@end
+// Test hooks of GSBackupRequests.m: the upload memory in a scratch file.
+void GSBackupRequestsUseUploadedAssetsFile(NSURL *url);
+NSDictionary *GSBackupRequestsUploadedAsset(NSString *key);
+void GSBackupRequestsSetUploadedAsset(NSString *key, NSDictionary *entry);
+static NSURL *FreshUploadMemory(void) {
+    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                            stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    GSBackupRequestsUseUploadedAssetsFile(url);
+    return url;
+}
+static void WaitForCount(NSString *key, NSInteger expected) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while ([GSBackupRequestsSnapshot()[key] integerValue] < expected &&
+           deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert([GSBackupRequestsSnapshot()[key] integerValue] == expected);
+}
+BOOL GSAssetIsRAWOnly(PHAsset *asset) {
+    return atomic_load(&fixtureRAWOnly);
+}
 @implementation PHAsset
 @end
 @interface GSFixtureBundle : NSBundle
@@ -93,13 +149,26 @@ NSArray *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
         dispatch_sync(dispatch_get_main_queue(), ^{
             GSFixtureSelectAccount(otherAccount);
         });
-    return @[ [directory URLByAppendingPathComponent:@"original.heic"] ];
+    exports++;
+    NSURL *file = [directory URLByAppendingPathComponent:@"original.heic"];
+    if (atomic_load(&exportRendered)) { // ProRAW: rendered image first, then the DNG.
+        NSURL *rendered = [directory URLByAppendingPathComponent:@"rendered.heic"],
+              *raw = [directory URLByAppendingPathComponent:@"original.DNG"];
+        [[@"rendered-bytes" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:rendered
+                                                                    atomically:NO];
+        [[@"fixture-bytes" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:raw atomically:NO];
+        return @[ rendered, raw ];
+    }
+    if (atomic_load(&writeExport))
+        [[@"fixture-bytes" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:file atomically:NO];
+    return @[ file ];
 }
 NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                         NSError **error) {
     assert([quality isEqual:@"original"]);
     @synchronized(PHAsset.class) {
         queued++;
+        lastImported = [files valueForKey:@"lastPathComponent"];
     }
     return @"job";
 }
@@ -150,13 +219,18 @@ NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *qua
 @end
 @interface GMUAssetUploadRequest : GMUUploadRequest <ProgressRequest>
 @property (nonatomic, strong) PHAsset *asset;
+- (void)fingerprintDidComplete:(id)fingerprint error:(id)error;
 - (void)start;
 - (_Bool)shouldTimeout;
 - (void)cancel;
 @end
 @implementation GMUAssetUploadRequest
+- (void)fingerprintDidComplete:(id)fingerprint error:(id)error {
+}
 - (void)start {
     nativeStarts++;
+    if (fixtureFingerprint)
+        [self fingerprintDidComplete:fixtureFingerprint error:nil];
     if (holdNativeCompletion)
         return;
     if (remoteMatch)
@@ -316,6 +390,15 @@ NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *qua
     else
         failures++;
 }
+@end
+// Locked Folder requests are identified by class or by their locked delegate.
+@interface PHSLockedPhotoMediaUploadRequest : GMUAssetUploadRequest
+@end
+@implementation PHSLockedPhotoMediaUploadRequest
+@end
+@interface PHSLockedPhotoBackupControllerImpl : NSObject
+@end
+@implementation PHSLockedPhotoBackupControllerImpl
 @end
 static id Request(Class c, id account) {
     id r = [c new];
@@ -744,12 +827,168 @@ int main(void) {
         assert(queued == before && nativeStarts == starts);
         ((GSFixtureIdentity *)primaryAccount->_ssoIdentity).hasValidAuth = YES;
         assert(GSNativeIdentityMatches(@"fixture-user-A"));
+        // Locked Folder media stays private: it fails distinctly without being
+        // exported, queued to Go, or sent through the native payload path.
+        NSUInteger payload = nativePayload;
+        before = queued;
+        finished = successes + failures;
+        id lockedClass = Request(PHSLockedPhotoMediaUploadRequest.class,
+                                 [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+        [lockedClass start];
+        Drain(finished + 1);
+        id lockedDelegate = Request(GMUAssetUploadRequest.class,
+                                    [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+        [(GMUUploadRequest *)lockedDelegate setDelegate:[PHSLockedPhotoBackupControllerImpl new]];
+        [lockedDelegate start];
+        Drain(finished + 2);
+        assert(queued == before && nativeStarts == starts && nativePayload == payload);
+        assert([GSBackupRequestsSnapshot()[@"lockedFolderSkipped"] integerValue] == 2);
+        // A finished upload is reused for the same asset revision, so a rescan of an
+        // item Google Photos does not recognise (ProRAW) neither exports nor uploads it.
+        NSURL *memory = FreshUploadMemory();
+        PHAsset *proRAW = [PHAsset new];
+        proRAW.localIdentifier = NSUUID.UUID.UUIDString;
+        proRAW.modificationDate = [NSDate dateWithTimeIntervalSince1970:1000];
+        atomic_store(&writeExport, YES);
+        fixtureFingerprint = [GMUFingerprint new];
+        fixtureFingerprint.sha1HexDigest = @"986923BD9259CE04552DE3ED555657157B86255A";
+        NSUInteger exported = exports;
+        before = queued;
+        finished = successes + failures;
+        for (NSUInteger pass = 0; pass < 3; pass++) {
+            if (pass == 1) // Google Photos checks other bytes: diagnose, do not re-upload.
+                fixtureFingerprint.sha1HexDigest = @"0000000000000000000000000000000000000000";
+            if (pass == 2) { // An edit is a new revision and is exported again.
+                proRAW.modificationDate = [NSDate dateWithTimeIntervalSince1970:2000];
+                fixtureFingerprint = nil;
+            }
+            id rescan = Request(GMUAssetUploadRequest.class,
+                                [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+            [rescan setAsset:proRAW];
+            [rescan start];
+            Drain(finished + pass + 1);
+            NSUInteger uploads = pass == 2 ? 2 : 1;
+            assert(exports == exported + uploads && queued == before + uploads);
+        }
+        // A ProRAW export whose rendered image failed uploads the DNG but is not final:
+        // the next rescan adds only the rendered image instead of reusing the DNG.
+        atomic_store(&fixtureRAWOnly, YES);
+        atomic_store(&writeExport, YES);
+        PHAsset *unrendered = [PHAsset new];
+        unrendered.localIdentifier = NSUUID.UUID.UUIDString;
+        unrendered.modificationDate = [NSDate dateWithTimeIntervalSince1970:4000];
+        exported = exports;
+        before = queued;
+        finished = successes + failures;
+        for (NSUInteger pass = 0; pass < 2; pass++) {
+            atomic_store(&exportRendered, pass == 1);
+            id retry = Request(GMUAssetUploadRequest.class,
+                               [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+            [retry setAsset:unrendered];
+            [retry start];
+            Drain(finished + pass + 1);
+            assert(exports == exported + pass + 1 && queued == before + pass + 1);
+            assert([lastImported isEqual:pass ? @[ @"rendered.heic" ] : @[ @"original.heic" ]]);
+        }
+        // An upload made before the rendered image existed keeps its DNG and adds only
+        // the rendered image Google Photos fingerprints; the next rescan reuses both.
+        atomic_store(&fixtureRAWOnly, YES);
+        atomic_store(&exportRendered, YES);
+        PHAsset *legacy = [PHAsset new];
+        legacy.localIdentifier = NSUUID.UUID.UUIDString;
+        legacy.modificationDate = [NSDate dateWithTimeIntervalSince1970:3000];
+        NSString *legacyKey = [NSString stringWithFormat:@"%@\n%@\n%@", GSNativeRoutingAccount(),
+                                                         @"original", legacy.localIdentifier];
+        GSBackupRequestsSetUploadedAsset(
+            legacyKey, @{
+                @"r" : @3000,
+                @"j" : @"job",
+                @"s" : @[ @"986923bd9259ce04552de3ed555657157b86255a" ]
+            });
+        exported = exports;
+        before = queued;
+        finished = successes + failures;
+        for (NSUInteger pass = 0; pass < 2; pass++) {
+            id upgrade = Request(GMUAssetUploadRequest.class,
+                                 [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+            [upgrade setAsset:legacy];
+            [upgrade start];
+            Drain(finished + pass + 1);
+            assert(exports == exported + 1 && queued == before + 1);
+            assert([lastImported isEqual:@[ @"rendered.heic" ]]);
+        }
+        atomic_store(&fixtureRAWOnly, NO);
+        atomic_store(&exportRendered, NO);
+        atomic_store(&writeExport, NO);
+        NSDictionary *fingerprints = GSBackupRequestsSnapshot();
+        assert([fingerprints[@"renderedAddedToRAW"] integerValue] == 2);
+        assert([fingerprints[@"reusedUpload"] integerValue] == 2);
+        assert([fingerprints[@"fingerprintMatchesUpload"] integerValue] == 1);
+        assert([fingerprints[@"fingerprintDiffersFromUpload"] integerValue] == 1);
+        WaitForCount(@"fingerprintRenderedUnavailable", 1);
+        // Fingerprinted by its rendered image (an edited or imported photo): the next
+        // rescan exports once more and sends only the rendered bytes; afterwards the
+        // upload is reused, and a persistent mismatch is not retried again.
+        atomic_store(&renderedFixture, YES);
+        atomic_store(&writeExport, YES);
+        PHAsset *edited = [PHAsset new];
+        edited.localIdentifier = NSUUID.UUID.UUIDString;
+        edited.modificationDate = [NSDate dateWithTimeIntervalSince1970:5000];
+        fixtureFingerprint = [GMUFingerprint new];
+        fixtureFingerprint.sha1HexDigest = @"fc6d9350c6f3ecaeb748f046e85bfedb1d71c793";
+        NSString *editedKey = [NSString stringWithFormat:@"%@\n%@\n%@", GSNativeRoutingAccount(),
+                                                         @"original", edited.localIdentifier];
+        exported = exports;
+        before = queued;
+        finished = successes + failures;
+        for (NSUInteger pass = 0; pass < 3; pass++) {
+            atomic_store(&exportRendered, pass == 1); // The exporter now sends the rendering.
+            id rescan = Request(GMUAssetUploadRequest.class,
+                                [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+            [rescan setAsset:edited];
+            [rescan start];
+            Drain(finished + pass + 1);
+            if (pass == 0)
+                WaitForCount(@"renderedRetryScheduled", 1);
+            NSUInteger uploads = pass == 0 ? 1 : 2;
+            assert(exports == exported + uploads && queued == before + uploads);
+            if (pass)
+                assert([lastImported isEqual:@[ @"rendered.heic" ]]);
+        }
+        assert([GSBackupRequestsSnapshot()[@"renderedReexported"] integerValue] == 1);
+        assert([GSBackupRequestsSnapshot()[@"fingerprintMatchesUpload"] integerValue] == 3);
+        // Forget the rendered upload: the mismatch returns but the one retry is used.
+        NSMutableDictionary *entry = [GSBackupRequestsUploadedAsset(editedKey) mutableCopy];
+        assert([entry[@"x"] integerValue] == 1 && ![entry[@"stale"] boolValue]);
+        entry[@"s"] = @[ @"986923bd9259ce04552de3ed555657157b86255a" ];
+        GSBackupRequestsSetUploadedAsset(editedKey, entry);
+        for (NSUInteger pass = 0; pass < 2; pass++) {
+            id rescan = Request(GMUAssetUploadRequest.class,
+                                [[GIPGaiaAccountID alloc] initWithGaiaID:@"fixture-user-A"]);
+            [rescan setAsset:edited];
+            [rescan start];
+            Drain(finished + 4 + pass);
+            if (pass == 0)
+                WaitForCount(@"renderedRetryExhausted", 1);
+            assert(exports == exported + 2 && queued == before + 2);
+        }
+        atomic_store(&renderedFixture, NO);
+        atomic_store(&exportRendered, NO);
+        atomic_store(&writeExport, NO);
+        fixtureFingerprint = nil;
+        // The memory survives a restart: it is written to its file.
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.5]];
+        NSDictionary *saved = GSBackupRequestsUploadedAsset(editedKey);
+        GSBackupRequestsUseUploadedAssetsFile(memory); // Reload from the file.
+        assert(saved && [GSBackupRequestsUploadedAsset(editedKey) isEqual:saved]);
+        [NSFileManager.defaultManager removeItemAtURL:memory error:nil];
         CheckProgress();
         CheckBackground();
         CheckOverlappingReconciliation();
         NSLog(@"PASS native manual UI through Go and native completion, automatic request handoff, "
               @"background video and live-upload proxying, original resources, account binding, "
-              @"duplicate start, cancellation and native fallback blocking");
+              @"duplicate start, Locked Folder privacy, rescan reuse, fingerprint diagnostics, "
+              @"cancellation and native fallback blocking");
         return 0;
     }
 }
