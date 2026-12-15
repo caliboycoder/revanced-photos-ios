@@ -4,10 +4,10 @@
 
 **Gunshot (Pixel for iOS)** is a tweak and injection library for the official iOS Google Photos app that spoofs your device as a Google Pixel, enabling original-quality unlimited cloud backups and custom upload workflows. It integrates an optimized iOS port of the Go core from [xob0t/gotohp](https://github.com/xob0t/gotohp).
 
-It supports both **Jailbroken** environments (Rootless and Rootful) and **Jailed** environments (Sideloading, TrollStore, and LiveContainer).
+It runs inside the Google Photos app without a jailbreak (Sideloading, TrollStore and LiveContainer).
 
 > [!NOTE]
-> **This fork** ([caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios)) is built and tested for **LiveContainer**. Its [releases](https://github.com/caliboycoder/revanced-photos-ios/releases) contain `GunshotJailed.dylib` only, and the dylib updates itself from Pixel settings > Updates > **Check for updates**. The jailbreak packages below come from the upstream project, [tqmane/gunshot](https://github.com/tqmane/gunshot).
+> **This fork** ([caliboycoder/revanced-photos-ios](https://github.com/caliboycoder/revanced-photos-ios)) is built and tested for **LiveContainer**. Its [releases](https://github.com/caliboycoder/revanced-photos-ios/releases) contain `GunshotJailed.dylib` only, and the dylib updates itself from Pixel settings > Updates > **Check for updates**.
 
 ---
 
@@ -105,17 +105,15 @@ Changes on top of [tqmane/gunshot](https://github.com/tqmane/gunshot). Download:
 
 | Environment | Package | Execution Behavior |
 | :--- | :--- | :--- |
-| **Jailbreak (Rootless)** | `gotohp-tweak-rootless.deb` | Uploads via background daemon (`gotohpd`). Continues uploading even when the app is closed. |
-| **Jailbreak (Rootful)** | `gotohp-tweak-rootful.deb` | Uploads via background daemon (`gotohpd`). Continues uploading even when the app is closed. |
 | **Sideload / TrollStore / LiveContainer** | `gotohp-tweak-jailed.deb`<br>`GunshotJailed.dylib` | Runs embedded inside the Google Photos app. Active when the app is in the foreground. |
 > [!TIP]
-> This fork publishes `GunshotJailed.dylib` in its [Releases](https://github.com/caliboycoder/revanced-photos-ios/releases) ([GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) builds). The `.deb` packages are published by [upstream](https://github.com/tqmane/gunshot/releases).
+> This fork publishes `GunshotJailed.dylib` in its [Releases](https://github.com/caliboycoder/revanced-photos-ios/releases) ([GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) builds). The `gotohp-tweak-jailed.deb` package used in the Sideloadly and TrollStore steps is published by [upstream](https://github.com/tqmane/gunshot/releases).
 
 ---
 
 ## 🚀 Installation
 
-### 1. Sideloading / TrollStore / LiveContainer (Non-Jailbroken)
+### Sideloading / TrollStore / LiveContainer (Non-Jailbroken)
 See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroughs.
 
 - **Using Sideloadly**:
@@ -136,11 +134,6 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 > GunshotJailed includes automatic SSO identifier and Keychain corrections to prevent sideload sign-in issues.
 > If you encounter sign-in issues on specific older configurations, see the [legacy login workaround in the Jailed guide](docs/jailed.md#issue-68-legacy-login-workaround).
 
-### 2. Jailbreak
-1. Install `gotohp-tweak-rootless.deb` or `gotohp-tweak-rootful.deb` through your package manager (Sileo, Zebra, etc.).
-2. Requires **libSandy 1.1.6+** from [opa334's repository](https://opa334.github.io/) as a dependency.
-3. If Google Photos crashes upon launch, configure **Choicy** to inject only Gunshot into Google Photos.
-
 ---
 
 ## 📖 How to Use
@@ -159,8 +152,7 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
      - Or choose **Choose album** to queue entire albums at once (see [Bulk Import Guide](docs/bulk-import.md)).
 
 > [!NOTE]
-> - **Sideloaded (Jailed) builds**: Uploading occurs while Google Photos is active in the foreground. Keep the app open while uploading.
-> - **Jailbroken builds**: Once media is staged into the queue, the background daemon handles the upload even if you close Google Photos.
+> Uploading occurs while Google Photos is active in the foreground. Keep the app open while uploading.
 
 ---
 

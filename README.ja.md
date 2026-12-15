@@ -4,7 +4,7 @@
 
 **Gunshot (Pixel for iOS)** は、iOS 版 Google フォトアプリから Google Pixel に偽装して写真や動画をアップロードできる拡張機能（Tweak / 注入用ライブラリ）です。[xob0t/gotohp](https://github.com/xob0t/gotohp) の Go コアを iOS 向けに最適化して統合しています。
 
-脱獄環境（Rootless / Rootful）および非脱獄環境（Sideloading / TrollStore / LiveContainer）の両方に対応しています。
+脱獄なしで Google フォトアプリ内で動作します（Sideloading / TrollStore / LiveContainer）。
 
 ---
 
@@ -54,18 +54,16 @@
 
 | 環境 | パッケージ | 動作方式 |
 | :--- | :--- | :--- |
-| **Jailbreak (Rootless)** | `gotohp-tweak-rootless.deb` | バックグラウンドデーモン (`gotohpd`) 経由でアップロード（アプリを閉じても継続） |
-| **Jailbreak (Rootful)** | `gotohp-tweak-rootful.deb` | バックグラウンドデーモン (`gotohpd`) 経由でアップロード（アプリを閉じても継続） |
 | **サイドロード / TrollStore / LiveContainer** | `gotohp-tweak-jailed.deb`<br>`GunshotJailed.dylib` | Google フォトアプリ内蔵で動作（アプリを前面で開いている間にアップロード） |
 
 > [!TIP]
-> このフォークは `GunshotJailed.dylib` を [Releases](https://github.com/caliboycoder/revanced-photos-ios/releases)（[GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) でビルド）で公開しています。`.deb` パッケージは [上流](https://github.com/tqmane/gunshot/releases) で公開されています。
+> このフォークは `GunshotJailed.dylib` を [Releases](https://github.com/caliboycoder/revanced-photos-ios/releases)（[GitHub Actions](https://github.com/caliboycoder/revanced-photos-ios/actions) でビルド）で公開しています。Sideloadly / TrollStore の手順で使う `gotohp-tweak-jailed.deb` は [上流](https://github.com/tqmane/gunshot/releases) で公開されています。
 
 ---
 
 ## 🚀 インストール手順
 
-### 1. サイドロード / TrollStore / LiveContainer（非脱獄）
+### サイドロード / TrollStore / LiveContainer（非脱獄）
 詳しい手順は [Jailed 導入ガイド](docs/jailed.md) を参照してください。
 
 - **Sideloadly の場合**:
@@ -82,11 +80,6 @@
 > **Google アカウントにログインする前に、Gunshot を注入・有効化してください。**
 > GunshotJailed にはサイドロード時のログインエラーを防ぐ SSO 識別子・Keychain の自動補正機能が含まれています。
 > ログインエラーが発生する場合の回避策については、[Jailed ガイドのトラブルシューティング](docs/jailed.md#issue-68-legacy-login-workaround) を参照してください。
-
-### 2. 脱獄環境（Jailbreak）
-1. お使いの脱獄環境（Dopamine / palera1n 等）に合わせて、`gotohp-tweak-rootless.deb` または `gotohp-tweak-rootful.deb` を Sileo などのパッケージマネージャーでインストールします。
-2. 依存関係として **libSandy 1.1.6 以上**（[opa334's repo](https://opa334.github.io/)）が必要です。
-3. もし Google フォト起動時にクラッシュする場合は、**Choicy** を使って Google フォトに対する Tweak 注入を Gunshot のみに絞り込んでください。
 
 ---
 
@@ -106,8 +99,7 @@
      - 大量の写真を取り込む場合は **「アルバムを選択」** を使用すると、アルバム内の写真・動画を一括で取り込めます（詳細は [一括取込ガイド](docs/bulk-import.md)）。
 
 > [!NOTE]
-> - **サイドロード（非脱獄）版**: アプリが前面（フォアグラウンド）にある間のみアップロードが行われます。アップロード中は画面を開いたままにしてください。
-> - **脱獄版**: 写真の取り込みが完了すれば、Google フォトを閉じてもバックグラウンドデーモンが送信を継続します。
+> アプリが前面（フォアグラウンド）にある間のみアップロードが行われます。アップロード中は画面を開いたままにしてください。
 
 ---
 
