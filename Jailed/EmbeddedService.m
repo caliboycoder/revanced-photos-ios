@@ -11,6 +11,7 @@ static dispatch_queue_t GSCoreQueue;
 // Library lookups go to Google and can take a second each; they must not hold up
 // the queue that settings, imports and uploads use.
 static dispatch_queue_t GSLookupQueue;
+static dispatch_queue_t GSRemoteQueue;
 static BOOL GSReady;
 static NSTimeInterval GSLastInitAttempt;
 static UIBackgroundTaskIdentifier GSBackgroundTask; // 0 == UIBackgroundTaskInvalid
@@ -69,7 +70,9 @@ static NSDictionary *GSCall(NSDictionary *request, const char *role) {
         // Only the fixed reason words the core sends; literals live for the process.
         for (NSString *known in @[
                  @"no_space", @"queue_full", @"invalid_request", @"storage_error", @"permission",
-                 @"operation_failed"
+                 @"operation_failed", @"auth_failed", @"not_found", @"unreachable", @"timeout",
+                 @"not_media", @"unsupported_link", @"cancelled", @"server_error",
+                 @"untrusted_certificate", @"connection_refused", @"no_share_list"
              ])
             if ([kind isEqual:known])
                 GSLastCoreError = known;
@@ -183,6 +186,9 @@ static void GSStart(void) {
         GSStateInitialize();
         GSCoreQueue = dispatch_queue_create("dev.tqmane.gunshot.embedded", DISPATCH_QUEUE_SERIAL);
         GSLookupQueue = dispatch_queue_create("dev.revancedphotos.lookup", DISPATCH_QUEUE_SERIAL);
+        // Network downloads run for minutes; progress and cancel must reach them meanwhile.
+        GSRemoteQueue =
+            dispatch_queue_create("dev.revancedphotos.remote", DISPATCH_QUEUE_CONCURRENT);
         dispatch_async(GSCoreQueue, ^{
             GSInitializeCore();
         });
@@ -242,7 +248,8 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     NSString *op = request[@"op"];
     // Lookups (a network check, or reading two files for live_pair) run beside the
     // queue's serial core queue so they never hold up uploads.
-    BOOL lookup = [op isEqual:@"remote_hash"] || [op isEqual:@"live_pair"];
+    BOOL remote = [op hasPrefix:@"remote_"] && ![op isEqual:@"remote_hash"];
+    BOOL lookup = [op isEqual:@"remote_hash"] || [op isEqual:@"live_pair"] || remote;
     NSObject *lock = [NSObject new];
     __block NSDictionary *result = nil;
     __block NSString *coreError = nil;
@@ -287,7 +294,7 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         dispatch_sync(GSCoreQueue, ^{
             GSInitializeCore();
         });
-    dispatch_queue_t queue = lookup ? GSLookupQueue : GSCoreQueue;
+    dispatch_queue_t queue = remote ? GSRemoteQueue : lookup ? GSLookupQueue : GSCoreQueue;
     if (NSThread.isMainThread) {
         // The core can wait on the main queue for a sign-in token. Waiting for it
         // here without a limit would deadlock the UI (issue #77), so give up after a

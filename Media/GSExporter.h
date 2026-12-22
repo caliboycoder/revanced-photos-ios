@@ -6,6 +6,9 @@ NSArray<NSURL *> *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **erro
 // queue. progress is called only while a resource downloads from iCloud.
 NSArray<NSURL *> *GSExportAssetWithProgress(PHAsset *asset, NSURL *directory,
                                             void (^progress)(double fraction), NSError **error);
+// The largest file a network download may be (it is downloaded, then copied into the
+// queue, leaving the usual margin): > 0 bytes, 0 when there is no room, -1 if unknown.
+long long GSRemoteDownloadLimit(void);
 // Whether an export failed while downloading from iCloud (a stalled or failed
 // download, or a network error): worth trying again later.
 BOOL GSExportErrorNeedsICloud(NSError *error);

@@ -334,6 +334,10 @@ GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL allowNetwork, BOOL (
         return GSLibraryStatusNone;
     }
     NSMutableSet<NSString *> *checked = [NSMutableSet set];
+    // Held outside the autorelease pool below: an object written straight to *error
+    // inside it would be freed when the pool drains, before the caller reads it.
+    NSError *failed = nil;
+    BOOL aborted = NO;
     // The last candidate is PhotoKit's current rendering: Pixel uploads that for edited
     // or imported photos whose stored file differs, and so does Google Photos' backup.
     for (NSUInteger index = 0; index <= candidates.count; index++) {
@@ -345,9 +349,9 @@ GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL allowNetwork, BOOL (
             if (index < candidates.count) {
                 hash = GSHashResource(candidates[index], allowNetwork, cancelled, &failure);
                 if (!hash) {
-                    if (error)
-                        *error = failure;
-                    return GSLibraryStatusNone;
+                    aborted = YES;
+                    failed = failure;
+                    break;
                 }
             } else {
                 NSData *rendered = GSRenderedImageData(asset, allowNetwork, NULL);
@@ -360,15 +364,20 @@ GSLibraryStatus GSCheckAssetWithGoogle(PHAsset *asset, BOOL allowNetwork, BOOL (
             [checked addObject:hash];
             NSDictionary *reply = GSRequest(@{@"op" : @"remote_hash", @"hash" : hash}, &failure);
             if (!reply) {
-                if (error)
-                    *error = failure;
-                return GSLibraryStatusNone;
+                aborted = YES;
+                failed = failure;
+                break;
             }
             if ([reply[@"found"] boolValue]) {
                 [GSAuditStore.shared recordAsset:asset found:YES];
                 return GSLibraryStatusVerified;
             }
         }
+    }
+    if (aborted) {
+        if (error)
+            *error = failed;
+        return GSLibraryStatusNone;
     }
     [GSAuditStore.shared recordAsset:asset found:NO];
     return GSLibraryStatusMissing;

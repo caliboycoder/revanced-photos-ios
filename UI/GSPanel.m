@@ -5,6 +5,7 @@
 #import "../Media/GSExporter.h"
 #import "../Media/GSBatchImport.h"
 #import "../Media/GSFileItems.h"
+#import "GSNetworkImport.h"
 #import "GSAlbumPicker.h"
 #import "GSAlbumManagement.h"
 #import "GSAlbumStatus.h"
@@ -516,7 +517,12 @@ static const NSUInteger GSHistoryShown = 100;
         return @[
             @{
                 @"title" : GSL(@"Uploads"),
+#if GS_JAILED
+                // Links and network servers are downloaded by the embedded core.
+                @"rows" : @[ @14, @20, @32, @33, @17, @18 ],
+#else
                 @"rows" : @[ @14, @20, @17, @18 ],
+#endif
                 @"footer" :
                     [GSL(@"For large batches, choose an album. The photo picker is limited to "
                          @"100 items per selection.\n") stringByAppendingString:GS_QUEUED_HELP]
@@ -793,7 +799,9 @@ static const NSUInteger GSHistoryShown = 100;
             GSL(@"Not uploaded by Pixel"),
             GSL(@"Album destination"),
             GSL(@"Album status"),
-            GSL(@"Integrity report")
+            GSL(@"Integrity report"),
+            GSL(@"Upload from links"),
+            GSL(@"Network servers")
         ];
         NSArray *icons = @[
             @"photo",
@@ -827,7 +835,9 @@ static const NSUInteger GSHistoryShown = 100;
             @"arrow.triangle.2.circlepath.icloud",
             @"rectangle.stack.badge.plus",
             @"waveform.path.ecg",
-            @"checkmark.shield"
+            @"checkmark.shield",
+            @"link",
+            @"server.rack"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -905,6 +915,12 @@ static const NSUInteger GSHistoryShown = 100;
         if (control == 28)
             cell.detailTextLabel.text = GSL(@"In Google Photos but uploaded another way, for "
                                             @"example by Google Photos' own backup.");
+        if (control == 32)
+            cell.detailTextLabel.text = GSL(@"Photos and videos from web links, including "
+                                            @"Dropbox and Google Drive file links.");
+        if (control == 33)
+            cell.detailTextLabel.text = GSL(@"Browse a NAS or computer over SMB or WebDAV and "
+                                            @"upload its photos and videos.");
         if (control == 31)
             cell.detailTextLabel.text = GSL(@"Uploads Google Photos no longer has, and queue "
                                             @"files that are damaged or left over.");
@@ -1422,6 +1438,10 @@ static const NSUInteger GSHistoryShown = 100;
             [self chooseAlbumDestination];
             return;
         }
+        if (control == 32 || control == 33) {
+            [self chooseNetwork:control == 33];
+            return;
+        }
         if (control == 30) {
             NSString *account = self.accounts[@"selected"];
             if (account.length)
@@ -1589,6 +1609,18 @@ static const NSUInteger GSHistoryShown = 100;
         help = [NSString stringWithFormat:GSL(@"Trying again to download %lu items from iCloud. "
                                               @"Keep the app open."),
                                           [state[@"retrying"] unsignedLongValue]];
+    else if ([state[@"active"] boolValue] && ([state[@"stage"] isEqual:@"fetching"] ||
+                                              [state[@"stage"] isEqual:@"retrying_download"]))
+        help =
+            state[@"download"]
+                ? [NSString stringWithFormat:GSL(@"Downloading… %ld%%. Keep the app open."),
+                                             (long)lround(100 * [state[@"download"] doubleValue])]
+                : [NSString
+                      stringWithFormat:GSL(@"Downloading… %@. Keep the app open."),
+                                       [NSByteCountFormatter
+                                           stringFromByteCount:[state[@"downloadBytes"]
+                                                                   longLongValue]
+                                                    countStyle:NSByteCountFormatterCountStyleFile]];
     else if ([state[@"active"] boolValue] && [state[@"stage"] isEqual:@"downloading"])
         help =
             [NSString stringWithFormat:GSL(@"Downloading from iCloud… %ld%%. Keep the app open."),
@@ -1601,6 +1633,15 @@ static const NSUInteger GSHistoryShown = 100;
     else if ([reason isEqual:@"local_storage"])
         help = GSL(@"Preparation stopped: not enough free space on this iPhone. Pixel keeps a "
                    @"copy of each file until it is uploaded. Free up space, then select the "
+                   @"remaining items.");
+    else if ([reason isEqual:@"remote_auth"])
+        help = GSL(@"Preparation stopped: the server refused the user name or password, or its "
+                   @"certificate. Edit the server in Network servers, then select the remaining "
+                   @"items.");
+    else if ([reason isEqual:@"remote_unavailable"])
+        help = GSL(@"Preparation stopped: could not reach the server. Check that this iPhone is on "
+                   @"the same network (for a server at home, allow Local Network for LiveContainer "
+                   @"in iOS Settings > Privacy & Security > Local Network), then select the "
                    @"remaining items.");
     else if ([reason isEqual:@"queue_rejected"] || [reason isEqual:@"service_unavailable"]) {
         help = GSL(@"Preparation stopped. Check the connection, free space and queue, then select "
@@ -1623,8 +1664,31 @@ static const NSUInteger GSHistoryShown = 100;
         NSUInteger empty = [codes[@"empty_file"] unsignedIntegerValue],
                    refused = [codes[@"invalid_request"] unsignedIntegerValue],
                    icloud = [codes[@"icloud_download"] unsignedIntegerValue],
+                   notMedia = [codes[@"not_media"] unsignedIntegerValue] +
+                              [codes[@"unsupported_link"] unsignedIntegerValue],
+                   linkPrivate = [codes[@"link_private"] unsignedIntegerValue],
+                   notFound = [codes[@"remote_not_found"] unsignedIntegerValue],
+                   download = [codes[@"download_failed"] unsignedIntegerValue],
                    failed = [state[@"failed"] unsignedIntegerValue];
         NSMutableArray *parts = [NSMutableArray array];
+        if (notMedia)
+            [parts addObject:[NSString stringWithFormat:GSL(@"%lu links did not lead to a photo or "
+                                                            @"video (for example a web page, album "
+                                                            @"or folder). Use a direct link to the "
+                                                            @"file."),
+                                                        (unsigned long)notMedia]];
+        if (linkPrivate)
+            [parts addObject:[NSString stringWithFormat:GSL(@"%lu links need a sign-in or are not "
+                                                            @"shared publicly."),
+                                                        (unsigned long)linkPrivate]];
+        if (notFound)
+            [parts addObject:[NSString stringWithFormat:GSL(@"%lu items were not found (deleted "
+                                                            @"or moved)."),
+                                                        (unsigned long)notFound]];
+        if (download)
+            [parts addObject:[NSString stringWithFormat:GSL(@"%lu downloads failed. Check the "
+                                                            @"connection and try them again."),
+                                                        (unsigned long)download]];
         if (icloud)
             [parts addObject:[NSString stringWithFormat:GSL(@"%lu items could not be downloaded "
                                                             @"from iCloud, even after a retry. "
@@ -1640,7 +1704,8 @@ static const NSUInteger GSHistoryShown = 100;
             [parts addObject:[NSString stringWithFormat:GSL(@"The queue refused %lu items (Code: "
                                                             @"invalid request)."),
                                                         (unsigned long)refused]];
-        if (failed > empty + refused + icloud || !parts.count)
+        if (failed > empty + refused + icloud + notMedia + linkPrivate + notFound + download ||
+            !parts.count)
             [parts addObject:GSL(@"Some originals could not be read. Check photo access and "
                                  @"iCloud downloads, then retry the selection.")];
         help = [parts componentsJoinedByString:@" "];
@@ -1662,12 +1727,7 @@ static const NSUInteger GSHistoryShown = 100;
 }
 // Google Photos accepts photos and videos; other files in a folder are skipped.
 static BOOL GSIsMediaFile(NSURL *url) {
-    // "._name.MOV" files are macOS metadata that external drives often carry, not media.
-    if ([url.lastPathComponent hasPrefix:@"._"])
-        return NO;
-    UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
-    return type && ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie] ||
-                    [type conformsToType:UTTypeAudiovisualContent]);
+    return GSIsMediaFileName(url.lastPathComponent);
 }
 static const NSUInteger GSMaxFolderFiles = 20000;
 - (void)documentPicker:(UIDocumentPickerViewController *)controller
@@ -1761,6 +1821,38 @@ static const NSUInteger GSMaxFolderFiles = 20000;
     });
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+}
+#pragma mark - Links and network servers
+- (void)chooseNetwork:(BOOL)servers {
+    if (![self.accounts[@"selected"] length]) {
+        [self message:GS_ACCOUNT_HELP];
+        return;
+    }
+    __weak GSPanel *weak = self;
+    GSRemoteUpload upload = ^(NSArray<GSRemoteItem *> *items) {
+        GSPanel *panel = weak;
+        if (!panel || !items.count)
+            return;
+        // Back to Uploads, where the batch shows its progress.
+        if (panel.navigationController.topViewController != panel)
+            [panel.navigationController popToViewController:panel animated:YES];
+        NSArray *selection = [items copy];
+        [panel startImportCount:selection.count
+                         source:@"share"
+                         assets:NO
+                       provider:^id(NSUInteger index) {
+                           return selection[index];
+                       }];
+    };
+    if (servers) {
+        [self.navigationController
+            pushViewController:[[GSServersController alloc] initWithUpload:upload]
+                      animated:YES];
+        return;
+    }
+    UINavigationController *navigation = [[UINavigationController alloc]
+        initWithRootViewController:[[GSLinksController alloc] initWithUpload:upload]];
+    [self presentViewController:navigation animated:YES completion:nil];
 }
 #if GS_JAILED
 #pragma mark - Check for updates

@@ -75,6 +75,10 @@ int main(void) {
         assert(!GSXMPCaptureDate(nil) &&
                !GSXMPCaptureDate([NSMutableData dataWithLength:(1 << 20) + 1]));
 
+        assert(GSIsMediaFileName(@"IMG_1.HEIC") && GSIsMediaFileName(@"clip.mov") &&
+               GSIsMediaFileName(@"a.MP4") && GSIsMediaFileName(@"raw.DNG") &&
+               !GSIsMediaFileName(@"._IMG_1.HEIC") && !GSIsMediaFileName(@"notes.txt") &&
+               !GSIsMediaFileName(@"IMG_1.HEIC.xmp") && !GSIsMediaFileName(@"noext"));
         assert(GSIsSidecarFile([NSURL fileURLWithPath:@"/a/IMG_1.HEIC.XMP"]) &&
                GSIsSidecarFile([NSURL fileURLWithPath:@"/a/IMG_1.xmp"]) &&
                !GSIsSidecarFile([NSURL fileURLWithPath:@"/a/._IMG_1.xmp"]) &&

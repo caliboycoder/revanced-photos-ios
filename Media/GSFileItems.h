@@ -9,6 +9,10 @@
 // future are ignored.
 FOUNDATION_EXPORT NSDate *GSXMPCaptureDate(NSData *xmp);
 
+// Whether a file name is a photo or video Google Photos accepts (by extension). macOS
+// "._" metadata files are not.
+FOUNDATION_EXPORT BOOL GSIsMediaFileName(NSString *name);
+
 // Whether a sidecar file name (".xmp", any letter case) should be read, not uploaded.
 FOUNDATION_EXPORT BOOL GSIsSidecarFile(NSURL *url);
 

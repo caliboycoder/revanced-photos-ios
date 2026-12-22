@@ -1,7 +1,9 @@
 #import "../Media/GSBatchImport.h"
 #import "../Media/GSExporter.h"
 #import "../Media/GSBatchImport.h"
+#import "../Media/GSRemote.h"
 #include <assert.h>
+#include <stdatomic.h>
 
 static NSString *Identity = @"identity-A", *Account = @"a@example.com";
 static NSUInteger Queued, Exports, Fetches, MaxFetch, LiveAssets, PeakAssets;
@@ -17,6 +19,59 @@ static NSArray *LastFiles;
 static NSDate *LastDate;
 static NSTimeInterval ExpectedDate = 123;
 extern NSTimeInterval GSICloudRetryDelay;
+// Network downloads: url or path -> reply word ("ok", "slow", "hold", or a failure word).
+static NSDictionary<NSString *, NSString *> *RemoteBehaviour;
+static long long DownloadLimit = -1, LastMax = -2;
+static NSMutableArray *FetchRequests;
+static atomic_bool CancelRequested;
+long long GSRemoteDownloadLimit(void) {
+    return DownloadLimit;
+}
+static NSDictionary *RemoteReply(NSDictionary *request, NSError **error) {
+    NSString *op = request[@"op"];
+    if ([op isEqual:@"remote_progress"])
+        return @{@"active" : @YES, @"done" : @500, @"total" : @1000};
+    if ([op isEqual:@"remote_cancel"]) {
+        atomic_store(&CancelRequested, YES);
+        return @{};
+    }
+    @synchronized(FetchRequests) {
+        [FetchRequests addObject:request];
+    }
+    NSString *dest = request[@"dest"];
+    assert([dest hasPrefix:NSTemporaryDirectory()] && [request[@"id"] length] == 36);
+    LastMax = [request[@"max"] longLongValue];
+    NSString *key = request[@"ref"] ?: request[@"url"] ?: request[@"path"];
+    NSString *how = RemoteBehaviour[key] ?: @"ok";
+    if ([how isEqual:@"slow"])
+        [NSThread sleepForTimeInterval:1.2]; // Long enough for a progress poll.
+    if ([how isEqual:@"hold"]) {
+        while (!atomic_load(&CancelRequested))
+            [NSThread sleepForTimeInterval:0.02];
+        how = @"cancelled";
+    }
+    if ([how isEqual:@"ok"] || [how isEqual:@"slow"]) {
+        NSString *name = [key lastPathComponent];
+        assert([@"remote" writeToFile:[dest stringByAppendingPathComponent:name]
+                           atomically:YES
+                             encoding:NSUTF8StringEncoding
+                                error:nil]);
+        return @{@"name" : name, @"size" : @6, @"mod" : @456};
+    }
+    if ([how isEqual:@"live"] || [how isEqual:@"notlive"]) { // A still and its video.
+        NSString *name = [key.lastPathComponent stringByAppendingPathExtension:@"HEIC"];
+        NSString *video = [how stringByAppendingPathExtension:@"MOV"];
+        for (NSString *file in @[ name, video ])
+            assert([@"remote" writeToFile:[dest stringByAppendingPathComponent:file]
+                               atomically:YES
+                                 encoding:NSUTF8StringEncoding
+                                    error:nil]);
+        return @{@"name" : name, @"size" : @12, @"mod" : @456, @"pair" : video};
+    }
+    if (error)
+        *error = [NSError errorWithDomain:@"Gunshot" code:1 userInfo:@{@"GSCoreError" : how}];
+    return nil;
+}
 @interface PHFetchResult ()
 @property (nonatomic, strong) NSArray *items;
 @end
@@ -84,6 +139,15 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     if ([request[@"op"] isEqual:@"album_batch"]) {
         AlbumBatchHeld = [request[@"confirm"] boolValue];
         return @{};
+    }
+    if ([request[@"op"] hasPrefix:@"remote_"])
+        return RemoteReply(request, error);
+    if ([request[@"op"] isEqual:@"live_pair"]) {
+        NSArray *paths = request[@"paths"];
+        assert(paths.count == 2);
+        for (NSString *p in paths)
+            assert([NSFileManager.defaultManager fileExistsAtPath:p]);
+        return @{@"live" : @([[paths[1] lastPathComponent] isEqual:@"live.MOV"])};
     }
     assert(NO);
     return nil;
@@ -383,9 +447,147 @@ int main(void) {
         assert(Queued == before + 3 && [result[@"failureCodes"][@"export_failed"] intValue] == 1 &&
                [result[@"queued"] intValue] == 1);
         [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+        // Links and server files: downloaded by the core, queued like files.
+        FetchRequests = [NSMutableArray array];
+        GSRemoteItem * (^link)(NSString *) = ^GSRemoteItem *(NSString *url) {
+            GSRemoteItem *item = [GSRemoteItem new];
+            item.url = url;
+            return item;
+        };
+        GSRemoteItem * (^file)(NSString *, long long) =
+            ^GSRemoteItem *(NSString *path, long long size) {
+                GSRemoteItem *item = [GSRemoteItem new];
+                item.server = @{@"kind" : @"smb", @"host" : @"nas", @"password" : @"pw"};
+                item.path = path;
+                item.size = size;
+                item.date = [NSDate dateWithTimeIntervalSince1970:123];
+                return item;
+            };
+        RemoteBehaviour = @{
+            @"https://a/page" : @"not_media",
+            @"https://a/folder" : @"unsupported_link",
+            @"https://a/private.jpg" : @"auth_failed",
+            @"https://a/gone.jpg" : @"not_found",
+            @"https://a/broken.jpg" : @"timeout",
+            @"https://a/slow.mov" : @"slow"
+        };
+        before = Queued;
+        ExpectedDate = 456; // From the download's Last-Modified.
+        Snapshots = [NSMutableArray array];
+        __block NSDictionary *done = nil;
+        NSArray *links = @[
+            link(@"https://a/1.jpg"), link(@"https://a/page"), link(@"https://a/folder"),
+            link(@"https://a/private.jpg"), link(@"https://a/gone.jpg"),
+            link(@"https://a/broken.jpg"), link(@"https://a/slow.mov")
+        ];
+        assert(GSStartBatchImport(
+            links.count, @"share", NO,
+            ^id(NSUInteger i) {
+                return links[i];
+            },
+            @"a@example.com", @"identity-A",
+            ^(NSDictionary *state) {
+                [Snapshots addObject:state];
+            },
+            ^(NSDictionary *state) {
+                done = state;
+            }));
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+        while (!done && deadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        result = done;
+        // A bad link fails alone; the rest keep going.
+        assert(Queued == before + 2 && [result[@"queued"] intValue] == 2 &&
+               [result[@"failed"] intValue] == 5 && [result[@"stage"] isEqual:@"finished"]);
+        NSDictionary *codes = result[@"failureCodes"];
+        assert([codes isEqual:(@{
+                          @"not_media" : @1,
+                          @"unsupported_link" : @1,
+                          @"link_private" : @1,
+                          @"remote_not_found" : @1,
+                          @"download_failed" : @1
+                      })]);
+        assert([[LastFiles[0] lastPathComponent] isEqual:@"slow.mov"] && LastMax == 0);
+        BOOL sawFetch = NO;
+        for (NSDictionary *snapshot in Snapshots)
+            sawFetch |= [snapshot[@"stage"] isEqual:@"fetching"] &&
+                        [snapshot[@"download"] doubleValue] == 0.5 &&
+                        [snapshot[@"downloadBytes"] intValue] == 500;
+        assert(sawFetch);
+        // Server files use the listing's date; a refused sign-in stops the batch at once.
+        RemoteBehaviour = @{@"/Photos/b.jpg" : @"auth_failed"};
+        ExpectedDate = 123;
+        before = Queued;
+        DownloadLimit = 1000;
+        result = RunFiles(@[
+            file(@"/Photos/a.jpg", 10), file(@"/Photos/b.jpg", 10), file(@"/Photos/c.jpg", 10)
+        ]);
+        assert(Queued == before + 1 && [result[@"stopReason"] isEqual:@"remote_auth"] &&
+               [result[@"remaining"] intValue] == 2 && LastMax == 1000);
+        NSDictionary *sent = FetchRequests.lastObject;
+        assert([sent[@"remote"][@"password"] isEqual:@"pw"] &&
+               [sent[@"path"] isEqual:@"/Photos/b.jpg"] && !sent[@"url"]);
+        RemoteBehaviour = @{@"/Photos/a.jpg" : @"unreachable"};
+        result = RunFiles(@[ file(@"/Photos/a.jpg", 10) ]);
+        assert([result[@"stopReason"] isEqual:@"remote_unavailable"]);
+        RemoteBehaviour = @{@"/Photos/a.jpg" : @"connection_refused"};
+        result = RunFiles(@[ file(@"/Photos/a.jpg", 10), file(@"/Photos/b.jpg", 10) ]);
+        assert([result[@"stopReason"] isEqual:@"remote_unavailable"] &&
+               [result[@"remaining"] intValue] == 2);
+        // Album items: the link and each item's ref. A Live Photo's video joins its still
+        // only when the queue confirms they belong together.
+        GSRemoteItem * (^albumItem)(NSString *) = ^GSRemoteItem *(NSString *ref) {
+            GSRemoteItem *item = [GSRemoteItem new];
+            item.url = @"https://share.icloud.com/photos/0abcdefghijk";
+            item.ref = ref;
+            item.date = [NSDate dateWithTimeIntervalSince1970:789];
+            return item;
+        };
+        RemoteBehaviour = @{@"M1" : @"live", @"M2" : @"notlive"};
+        ExpectedDate = 789; // From the album's listing.
+        before = Queued;
+        result = RunFiles(@[ albumItem(@"M1") ]);
+        sent = FetchRequests.lastObject;
+        assert(Queued == before + 1 && [sent[@"ref"] isEqual:@"M1"] &&
+               [sent[@"url"] isEqual:@"https://share.icloud.com/photos/0abcdefghijk"]);
+        assert(LastFiles.count == 2 && [[LastFiles[0] lastPathComponent] isEqual:@"M1.HEIC"] &&
+               [[LastFiles[1] lastPathComponent] isEqual:@"live.MOV"]);
+        result = RunFiles(@[ albumItem(@"M2"), albumItem(@"M3") ]);
+        assert(Queued == before + 3 && [[LastFiles[0] lastPathComponent] isEqual:@"M3"]);
+        result = RunFiles(@[ albumItem(@"M2") ]);
+        assert(Queued == before + 4 && LastFiles.count == 1 &&
+               [[LastFiles[0] lastPathComponent] isEqual:@"M2.HEIC"]);
+        ExpectedDate = 123;
+        // No room: the batch stops before downloading (a file larger than the room, or none).
+        NSUInteger fetches = FetchRequests.count;
+        result = RunFiles(@[ file(@"/Photos/big.mov", 5000) ]);
+        assert([result[@"stopReason"] isEqual:@"local_storage"] && FetchRequests.count == fetches);
+        DownloadLimit = 0;
+        result = RunFiles(@[ link(@"https://a/1.jpg") ]);
+        assert([result[@"stopReason"] isEqual:@"local_storage"] && FetchRequests.count == fetches);
+        DownloadLimit = -1;
+        // Stopping the batch cancels a running download.
+        RemoteBehaviour = @{@"https://a/hold.mov" : @"hold"};
+        done = nil;
+        assert(GSStartBatchImport(
+            1, @"share", NO,
+            ^id(NSUInteger i) {
+                return link(@"https://a/hold.mov");
+            },
+            @"a@example.com", @"identity-A", nil,
+            ^(NSDictionary *state) {
+                done = state;
+            }));
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+        GSStopBatchImport(NO);
+        deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+        while (!done && deadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert(done && atomic_load(&CancelRequested) && [done[@"stopReason"] isEqual:@"cancelled"]);
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
               @"retry, private batch diagnostics, iCloud download retry and progress, "
-              @"re-upload and Files items");
+              @"re-upload, Files items and network downloads (links, servers, stop rules, "
+              @"progress, cancel)");
     }
 }
