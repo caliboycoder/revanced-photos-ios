@@ -8,6 +8,7 @@ GUNSHOT_HOST_FILES = \
 	UI/GSPhotosGlass.m \
 	UI/GSPhotosGlassVisibilityGuard.m \
 	Media/GSBatchImport.m \
+	Media/GSFileItems.m \
 	UI/GSAlbumPicker.m \
 	UI/GSAccountMenu.m \
 	Native/GSNativeAccount.m \

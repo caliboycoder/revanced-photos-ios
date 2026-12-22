@@ -132,6 +132,9 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
                                      (long long)asset.creationDate.timeIntervalSince1970);
     return [self.byName[key] integerValue];
 }
+- (NSArray<NSString *> *)uploadedAssetIdentifiers {
+    return self.uploadTimes.allKeys;
+}
 - (NSTimeInterval)exactUploadTimeForAsset:(PHAsset *)asset fullQuality:(BOOL *)fullQuality {
     double value = [self.uploadTimes[asset.localIdentifier] doubleValue];
     if (fullQuality)
@@ -171,6 +174,11 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
     return store;
 }
 - (GSLibraryStatus)statusForAsset:(PHAsset *)asset {
+    return [self statusForAsset:asset checkedAt:NULL];
+}
+- (GSLibraryStatus)statusForAsset:(PHAsset *)asset checkedAt:(NSTimeInterval *)checkedAt {
+    if (checkedAt)
+        *checkedAt = 0;
     NSDictionary *entry;
     @synchronized(self) {
         entry = self.entries[asset.localIdentifier];
@@ -181,6 +189,8 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
     NSTimeInterval checked = [entry[@"m"] doubleValue];
     if (asset.modificationDate.timeIntervalSince1970 > checked + 1)
         return GSLibraryStatusNone;
+    if (checkedAt)
+        *checkedAt = [entry[@"c"] doubleValue]; // 0 for checks recorded before this field.
     return [entry[@"f"] boolValue] ? GSLibraryStatusVerified : GSLibraryStatusMissing;
 }
 - (void)recordAsset:(PHAsset *)asset found:(BOOL)found {
@@ -188,6 +198,7 @@ static NSInteger GSStatusRank(GSLibraryStatus status) {
         return;
     @synchronized(self) {
         self.entries[asset.localIdentifier] = @{
+            @"c" : @(NSDate.date.timeIntervalSince1970),
             @"f" : @(found),
             @"m" : @(MAX(asset.modificationDate.timeIntervalSince1970,
                          asset.creationDate.timeIntervalSince1970))

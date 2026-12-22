@@ -63,7 +63,7 @@ func (e *Engine) begin(r Request, owner string) (any, error) {
 	if err := os.Mkdir(e.jobDir(id), 0700); err != nil {
 		return nil, err
 	}
-	j := &Job{ID: id, Account: r.Account, Quality: r.Quality, Resources: r.Resources, State: "importing", Created: time.Now().Unix(), Timestamp: r.Timestamp, Total: total, Owner: owner, Asset: r.Asset}
+	j := &Job{ID: id, Account: r.Account, Quality: r.Quality, Resources: r.Resources, State: "importing", Created: time.Now().Unix(), Timestamp: r.Timestamp, Total: total, Owner: owner, Asset: r.Asset, Reupload: r.Reupload}
 	if c := e.state.AlbumConfigs[r.Account]; c != nil && c.Enabled {
 		j.AlbumTargets = []string{c.TargetID}
 	}
@@ -148,6 +148,11 @@ func (e *Engine) seal(j *Job) (any, error) {
 		// Older builds could mark original completed from a saver hash match.
 		// Do not reuse that unverified completion for a new original request.
 		if j.Quality == "original" && old.State == "completed" && old.OriginalPolicy == 0 {
+			continue
+		}
+		// A requested re-upload replaces a completed upload Google Photos no longer has.
+		// Queued or uploading copies of the same media still absorb it.
+		if j.Reupload && old.State == "completed" {
 			continue
 		}
 		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State == "failed" && old.Error == "upload_failed_check_account_and_network" {

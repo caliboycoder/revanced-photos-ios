@@ -25,6 +25,9 @@ typedef NS_ENUM(NSInteger, GSLibraryStatus) {
 // The completion time of an upload whose job recorded exactly this asset. 0 if none.
 // Only these (and verified checks) are treated as proof by Free up space.
 - (NSTimeInterval)exactUploadTimeForAsset:(PHAsset *)asset fullQuality:(BOOL *)fullQuality;
+// Library identifiers of completed uploads that recorded their asset (history and
+// remembered uploads).
+- (NSArray<NSString *> *)uploadedAssetIdentifiers;
 @end
 
 // Results of "Check with Google", kept in the app's private storage.
@@ -32,6 +35,8 @@ typedef NS_ENUM(NSInteger, GSLibraryStatus) {
 + (instancetype)shared;
 // Verified or Missing when the asset was checked and has not changed since; else None.
 - (GSLibraryStatus)statusForAsset:(PHAsset *)asset;
+// Same, and when the check was made (Unix time; 0 if checked before this was recorded).
+- (GSLibraryStatus)statusForAsset:(PHAsset *)asset checkedAt:(NSTimeInterval *)checkedAt;
 - (void)recordAsset:(PHAsset *)asset found:(BOOL)found;
 - (void)save;
 @end

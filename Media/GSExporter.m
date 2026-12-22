@@ -4,6 +4,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/message.h>
 #include <errno.h>
+#include <math.h>
 
 static PHAssetResource *GSPreferredResource(NSArray<PHAssetResource *> *resources,
                                             NSArray<NSNumber *> *types) {
@@ -97,8 +98,45 @@ static NSURL *GSWriteRendered(NSData *data, NSString *type, NSURL *directory, NS
                                                    stringByAppendingPathExtension:extension]];
     return [data writeToURL:url options:NSDataWritingWithoutOverwriting error:nil] ? url : nil;
 }
+// iCloud downloads. PhotoKit reports progress only while a resource downloads; a
+// download whose progress stops for GSExportStallSeconds is given up (it is retried
+// later) instead of holding the export queue for the full GSExportTimeoutSeconds.
+NSTimeInterval GSExportTimeoutSeconds = 15 * 60;
+NSTimeInterval GSExportStallSeconds = 3 * 60;
+NSTimeInterval GSExportWaitStep = 5;
+NSString *const GSExportICloudKey = @"GSICloudDownload";
+@interface GSDownloadProgress : NSObject
+@property (atomic) double fraction;
+@property (atomic) NSTimeInterval changed;
+@property (atomic) BOOL seen;
+@end
+@implementation GSDownloadProgress
+@end
+// The same error, marked as an iCloud download problem.
+static NSError *GSMarkICloud(NSError *error) {
+    NSMutableDictionary *info = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+    info[GSExportICloudKey] = @YES;
+    return [NSError errorWithDomain:error.domain ?: NSURLErrorDomain code:error.code userInfo:info];
+}
+BOOL GSExportErrorNeedsICloud(NSError *error) {
+    for (NSUInteger depth = 0; error && depth < 4; depth++) {
+        if ([error.userInfo[GSExportICloudKey] boolValue])
+            return YES;
+        NSString *domain = error.domain ?: @"";
+        if ([domain isEqual:NSURLErrorDomain] || [domain containsString:@"CloudPhotoLibrary"] ||
+            [domain hasPrefix:@"CPL"])
+            return YES;
+        // PHPhotosErrorNetworkAccessRequired, NetworkError, OperationInterrupted.
+        if ([domain isEqual:@"PHPhotosErrorDomain"] &&
+            (error.code == 3164 || error.code == 3169 || error.code == 3301))
+            return YES;
+        id underlying = error.userInfo[NSUnderlyingErrorKey];
+        error = [underlying isKindOfClass:NSError.class] ? underlying : nil;
+    }
+    return NO;
+}
 static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *directory,
-                                                 NSError **error) {
+                                                 void (^progress)(double), NSError **error) {
     NSArray *resources = [PHAssetResource assetResourcesForAsset:asset];
     NSMutableArray *chosen = [NSMutableArray array];
     PHAssetResource *primary = GSPrimaryOf(asset, resources);
@@ -141,6 +179,7 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
         return nil;
     }
     NSMutableArray *files = [NSMutableArray array];
+    NSUInteger resourceIndex = 0, resourceCount = chosen.count;
     for (PHAssetResource *r in chosen) {
         NSURL *url = [directory URLByAppendingPathComponent:r.originalFilename.lastPathComponent];
         if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
@@ -157,6 +196,23 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
         }
         PHAssetResourceRequestOptions *options = [PHAssetResourceRequestOptions new];
         options.networkAccessAllowed = YES;
+        GSDownloadProgress *download = [GSDownloadProgress new];
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        download.changed = started;
+        NSUInteger part = resourceIndex++;
+        options.progressHandler = ^(double value) {
+            // Called on a PhotoKit queue, only while the resource downloads from iCloud.
+            if (!isfinite(value))
+                return;
+            value = fmin(1, fmax(0, value));
+            if (!download.seen || value > download.fraction) {
+                download.fraction = value;
+                download.changed = NSProcessInfo.processInfo.systemUptime;
+            }
+            download.seen = YES;
+            if (progress)
+                progress((part + value) / (double)resourceCount);
+        };
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         __block NSError *exportError = nil;
         [PHAssetResourceManager.defaultManager writeDataForAssetResource:r
@@ -167,17 +223,28 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
                                                            dispatch_semaphore_signal(done);
                                                        }];
         // iCloud downloads can stall; do not block the export queue forever (issue #77).
-        if (dispatch_semaphore_wait(done,
-                                    dispatch_time(DISPATCH_TIME_NOW, 15 * 60 * NSEC_PER_SEC))) {
+        BOOL timedOut = NO;
+        while (dispatch_semaphore_wait(
+            done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(GSExportWaitStep * NSEC_PER_SEC)))) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            BOOL stalled = download.seen && download.fraction < 1 &&
+                           now - download.changed >= GSExportStallSeconds;
+            if (stalled || now - started >= GSExportTimeoutSeconds) {
+                timedOut = YES;
+                break;
+            }
+        }
+        if (timedOut) {
+            NSError *timeout = [NSError errorWithDomain:NSURLErrorDomain
+                                                   code:NSURLErrorTimedOut
+                                               userInfo:nil];
             if (error)
-                *error = [NSError errorWithDomain:NSURLErrorDomain
-                                             code:NSURLErrorTimedOut
-                                         userInfo:nil];
+                *error = download.seen ? GSMarkICloud(timeout) : timeout;
             return nil;
         }
         if (exportError) {
             if (error)
-                *error = exportError;
+                *error = download.seen ? GSMarkICloud(exportError) : exportError;
             return nil;
         }
         [files addObject:url];
@@ -217,6 +284,10 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
     return files;
 }
 NSArray<NSURL *> *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
+    return GSExportAssetWithProgress(asset, directory, nil, error);
+}
+NSArray<NSURL *> *GSExportAssetWithProgress(PHAsset *asset, NSURL *directory,
+                                            void (^progress)(double fraction), NSError **error) {
     // Native backup may schedule many assets simultaneously. Keep PhotoKit/cloud
     // resource preparation bounded across native, album, picker and share routes;
     // this does not change the queue's network upload concurrency.
@@ -231,7 +302,7 @@ NSArray<NSURL *> *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **erro
     __block NSError *failure = nil;
     dispatch_sync(exports, ^{
         @autoreleasepool {
-            files = GSWriteCurrentResources(asset, directory, &failure);
+            files = GSWriteCurrentResources(asset, directory, progress, &failure);
         }
     });
     if (error)
@@ -276,6 +347,11 @@ static BOOL GSEnoughSpace(long long bytes) {
 }
 NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
                                 NSDate *date, NSString *asset, NSError **error) {
+    return GSImportFilesWithOptions(files, account, quality, date, asset, nil, error);
+}
+NSString *GSImportFilesWithOptions(NSArray<NSURL *> *files, NSString *account, NSString *quality,
+                                   NSDate *date, NSString *asset, NSDictionary *options,
+                                   NSError **error) {
     NSMutableArray *resources = [NSMutableArray array];
     NSMutableArray<NSURL *> *nonEmpty = [NSMutableArray array];
     long long totalBytes = 0;
@@ -310,16 +386,17 @@ NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSSt
         return nil;
     }
     NSError *beginError = nil;
-    NSDictionary *begin = GSRequest(
-        @{
-            @"op" : @"begin",
-            @"account" : account ?: @"",
-            @"quality" : quality ?: @"original",
-            @"timestamp" : @((long long)(date ?: NSDate.date).timeIntervalSince1970),
-            @"resources" : resources,
-            @"asset" : asset.length <= 255 ? (asset ?: @"") : @""
-        },
-        &beginError);
+    NSMutableDictionary *request = [@{
+        @"op" : @"begin",
+        @"account" : account ?: @"",
+        @"quality" : quality ?: @"original",
+        @"timestamp" : @((long long)(date ?: NSDate.date).timeIntervalSince1970),
+        @"resources" : resources,
+        @"asset" : asset.length <= 255 ? (asset ?: @"") : @""
+    } mutableCopy];
+    if ([options[@"reupload"] boolValue])
+        request[@"reupload"] = @YES;
+    NSDictionary *begin = GSRequest(request, &beginError);
     NSString *identifier = begin[@"id"];
     if (!identifier) {
         if (error)

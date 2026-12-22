@@ -31,6 +31,10 @@
 @interface GSProblemsController : GSLibraryTableController
 @end
 
+// Integrity report: queue files that are damaged or left over, and uploads Check with
+// Google did not find afterwards (to check again or upload again).
+@interface GSIntegrityController : GSLibraryTableController
+@end
 // Camera, file and video details of one photo, video or file.
 @interface GSPhotoDetailsController : UITableViewController
 - (instancetype)initWithAsset:(PHAsset *)asset;

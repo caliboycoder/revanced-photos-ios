@@ -4,6 +4,7 @@
 #import "GSDeveloperLinks.h"
 #import "../Media/GSExporter.h"
 #import "../Media/GSBatchImport.h"
+#import "../Media/GSFileItems.h"
 #import "GSAlbumPicker.h"
 #import "GSAlbumManagement.h"
 #import "GSAlbumStatus.h"
@@ -549,7 +550,7 @@ static const NSUInteger GSHistoryShown = 100;
         }];
     [groups addObject:@{
         @"title" : GSL(@"Library"),
-        @"rows" : @[ @21, @28, @22, @23 ],
+        @"rows" : @[ @21, @28, @22, @23, @31 ],
         @"footer" : GSL(@"Free up space lists only items Pixel uploaded in original quality or "
                         @"that Check with Google found. Deleted items go to Recently Deleted.")
     }];
@@ -791,7 +792,8 @@ static const NSUInteger GSHistoryShown = 100;
             GSL(@"Check for updates"),
             GSL(@"Not uploaded by Pixel"),
             GSL(@"Album destination"),
-            GSL(@"Album status")
+            GSL(@"Album status"),
+            GSL(@"Integrity report")
         ];
         NSArray *icons = @[
             @"photo",
@@ -824,7 +826,8 @@ static const NSUInteger GSHistoryShown = 100;
             @"arrow.down.circle",
             @"arrow.triangle.2.circlepath.icloud",
             @"rectangle.stack.badge.plus",
-            @"waveform.path.ecg"
+            @"waveform.path.ecg",
+            @"checkmark.shield"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -902,6 +905,9 @@ static const NSUInteger GSHistoryShown = 100;
         if (control == 28)
             cell.detailTextLabel.text = GSL(@"In Google Photos but uploaded another way, for "
                                             @"example by Google Photos' own backup.");
+        if (control == 31)
+            cell.detailTextLabel.text = GSL(@"Uploads Google Photos no longer has, and queue "
+                                            @"files that are damaged or left over.");
         if (control == 22)
             cell.detailTextLabel.text = GSL(@"Delete items from this iPhone that are safely in "
                                             @"Google Photos.");
@@ -1381,6 +1387,7 @@ static const NSUInteger GSHistoryShown = 100;
                              : control == 22 ? [GSFreeUpSpaceController new]
                              : control == 23 ? [GSDuplicatesController new]
                              : control == 24 ? [GSProblemsController new]
+                             : control == 31 ? [GSIntegrityController new]
                                              : nil;
     if (tool) {
         [self.navigationController pushViewController:tool animated:YES];
@@ -1578,6 +1585,14 @@ static const NSUInteger GSHistoryShown = 100;
     if ([state[@"active"] boolValue] && [state[@"waiting"] boolValue])
         help = GSL(@"Waiting for uploads to catch up before preparing more, so the queue does "
                    @"not fill this iPhone's storage. Keep the app open.");
+    else if ([state[@"active"] boolValue] && [state[@"retrying"] unsignedIntegerValue])
+        help = [NSString stringWithFormat:GSL(@"Trying again to download %lu items from iCloud. "
+                                              @"Keep the app open."),
+                                          [state[@"retrying"] unsignedLongValue]];
+    else if ([state[@"active"] boolValue] && [state[@"stage"] isEqual:@"downloading"])
+        help =
+            [NSString stringWithFormat:GSL(@"Downloading from iCloud… %ld%%. Keep the app open."),
+                                       (long)lround(100 * [state[@"download"] doubleValue])];
     else if ([state[@"active"] boolValue])
         help = GSL(@"Preparing originals. Keep the app open.");
     else if ([reason isEqual:@"account_changed"])
@@ -1607,8 +1622,16 @@ static const NSUInteger GSHistoryShown = 100;
                                   : @{};
         NSUInteger empty = [codes[@"empty_file"] unsignedIntegerValue],
                    refused = [codes[@"invalid_request"] unsignedIntegerValue],
+                   icloud = [codes[@"icloud_download"] unsignedIntegerValue],
                    failed = [state[@"failed"] unsignedIntegerValue];
         NSMutableArray *parts = [NSMutableArray array];
+        if (icloud)
+            [parts addObject:[NSString stringWithFormat:GSL(@"%lu items could not be downloaded "
+                                                            @"from iCloud, even after a retry. "
+                                                            @"Check the connection, open them in "
+                                                            @"the Photos app to download them, "
+                                                            @"then select them again."),
+                                                        (unsigned long)icloud]];
         if (empty)
             [parts addObject:[NSString stringWithFormat:GSL(@"Skipped %lu empty (0 KB) files: "
                                                             @"Google Photos cannot store them."),
@@ -1617,7 +1640,7 @@ static const NSUInteger GSHistoryShown = 100;
             [parts addObject:[NSString stringWithFormat:GSL(@"The queue refused %lu items (Code: "
                                                             @"invalid request)."),
                                                         (unsigned long)refused]];
-        if (failed > empty + refused || !parts.count)
+        if (failed > empty + refused + icloud || !parts.count)
             [parts addObject:GSL(@"Some originals could not be read. Check photo access and "
                                  @"iCloud downloads, then retry the selection.")];
         help = [parts componentsJoinedByString:@" "];
@@ -1657,12 +1680,15 @@ static const NSUInteger GSMaxFolderFiles = 20000;
     [self message:GSL(@"Reading the selected files…")];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSMutableArray<NSURL *> *files = [NSMutableArray array];
+        NSMutableArray<NSURL *> *sidecars = [NSMutableArray array];
         NSUInteger skipped = 0;
         for (NSURL *url in urls) {
             NSNumber *directory = nil;
             [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
             if (!directory.boolValue) {
-                if (GSIsMediaFile(url))
+                if (GSIsSidecarFile(url))
+                    [sidecars addObject:url];
+                else if (GSIsMediaFile(url))
                     [files addObject:url];
                 else
                     skipped++;
@@ -1680,6 +1706,11 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                     [item getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
                     if (!regular.boolValue)
                         continue;
+                    if (GSIsSidecarFile(item)) {
+                        if (sidecars.count < GSMaxFolderFiles)
+                            [sidecars addObject:item];
+                        continue;
+                    }
                     if (GSIsMediaFile(item) && files.count < GSMaxFolderFiles)
                         [files addObject:item];
                     else
@@ -1690,9 +1721,23 @@ static const NSUInteger GSMaxFolderFiles = 20000;
         [files sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
             return [a.path localizedStandardCompare:b.path];
         }];
+        // A still and its video ("IMG_1.HEIC" + "IMG_1.MOV") upload as one Live Photo when
+        // the queue confirms they belong together (the same check the upload makes). XMP
+        // sidecars give files their capture date.
+        NSUInteger livePhotos = 0, dated = 0;
+        NSArray<GSFileItem *> *grouped = GSGroupFiles(
+            files, sidecars,
+            ^BOOL(NSURL *still, NSURL *video) {
+                NSDictionary *reply = GSRequest(
+                    @{@"op" : @"live_pair",
+                      @"paths" : @[ still.path, video.path ]},
+                    nil);
+                return [reply[@"live"] boolValue];
+            },
+            &livePhotos, &dated);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
-            if (!files.count) {
+            if (!grouped.count) {
                 for (NSURL *url in scoped)
                     [url stopAccessingSecurityScopedResource];
                 [self message:GSL(@"No photos or videos were found in the selection.")];
@@ -1701,8 +1746,11 @@ static const NSUInteger GSMaxFolderFiles = 20000;
             if (skipped)
                 NSLog(@"[Pixel] Files: %lu items skipped (not photos or videos)",
                       (unsigned long)skipped);
+            if (livePhotos || dated)
+                NSLog(@"[Pixel] Files: %lu Live Photos paired, %lu dates from sidecars",
+                      (unsigned long)livePhotos, (unsigned long)dated);
             self.scopedURLs = scoped;
-            NSArray *selection = [files copy];
+            NSArray *selection = [grouped copy];
             [self startImportCount:selection.count
                             source:@"files"
                             assets:NO

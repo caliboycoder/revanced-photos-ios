@@ -20,13 +20,13 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash":
+	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash", "integrity", "live_pair":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "album_batch", "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
 	case "account_native", "native_bearer", "native_bearer_clear":
 		return role == "googlephotos"
-	case "album_retarget", "album_configure", "album_retry", "album_resolve", "configure", "account_add", "account_remove", "account_select":
+	case "integrity_fix", "album_retarget", "album_configure", "album_retry", "album_resolve", "configure", "account_add", "account_remove", "account_select":
 		return role == "settings" || role == "googlephotos"
 	default:
 		return false
@@ -44,6 +44,10 @@ func (e *Engine) HandleJSON(b []byte, role string) []byte {
 	if r.Op == "remote_hash" {
 		// A network lookup; it must not hold the lock that uploads report progress under.
 		return response(e.remoteHash(r))
+	}
+	if r.Op == "live_pair" {
+		// Reads two files outside the queue; it must not hold the engine lock.
+		return response(e.livePair(r))
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -125,6 +129,10 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 			}
 			return nil, e.repairAlbum(r.Account, r.ID, r.Album.AlbumKey)
 		}
+	case "integrity":
+		return e.integrity(), nil
+	case "integrity_fix":
+		return e.fixIntegrity(r.ID)
 	case "ping":
 		return map[string]any{"version": 1}, nil
 	case "options":

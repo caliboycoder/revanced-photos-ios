@@ -240,7 +240,9 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
             GSSampleApplication();
         });
     NSString *op = request[@"op"];
-    BOOL lookup = [op isEqual:@"remote_hash"];
+    // Lookups (a network check, or reading two files for live_pair) run beside the
+    // queue's serial core queue so they never hold up uploads.
+    BOOL lookup = [op isEqual:@"remote_hash"] || [op isEqual:@"live_pair"];
     NSObject *lock = [NSObject new];
     __block NSDictionary *result = nil;
     __block NSString *coreError = nil;
