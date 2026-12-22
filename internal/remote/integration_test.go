@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -121,6 +122,20 @@ func TestRealServers(t *testing.T) {
 				}
 				if int64(len(got)) != info.Size || last != info.Size || (p == "2023/big.mp4" && calls < 10) {
 					t.Fatalf("%s: size %d progress %d calls %d", p, info.Size, last, calls)
+				}
+			}
+			// Ranged reads (thumbnails), several on one kept connection.
+			if share != "" {
+				want, _ := os.ReadFile(filepath.Join(share, "2023/big.mp4"))
+				for _, off := range []int64{0, 12345, int64(len(want)) - 100, int64(len(want))} {
+					data, size, err := Read(ctx, s, root+"/2023/big.mp4", off, ReadMax)
+					end := off + ReadMax
+					if end > int64(len(want)) {
+						end = int64(len(want))
+					}
+					if err != nil || size != int64(len(want)) || !bytes.Equal(data, want[off:end]) {
+						t.Fatalf("read at %d: %d bytes of %d, %v", off, len(data), size, err)
+					}
 				}
 			}
 			if _, err := Fetch(ctx, s, root+"/2023/big.mp4", t.TempDir(), 1<<20, nil); !errors.Is(err, ErrNoSpace) {

@@ -59,7 +59,7 @@ func validTransferID(id string) bool {
 
 func remoteOp(op string) bool {
 	switch op {
-	case "remote_list", "remote_expand", "remote_fetch", "remote_progress", "remote_cancel":
+	case "remote_list", "remote_expand", "remote_read", "remote_fetch", "remote_progress", "remote_cancel":
 		return true
 	}
 	return false
@@ -74,6 +74,16 @@ func (e *Engine) handleRemote(r Request) (any, error) {
 		return e.remoteList(r)
 	case "remote_expand":
 		return e.remoteExpand(r)
+	case "remote_read":
+		// Part of a file on a server (for a thumbnail), without saving anything.
+		if r.Remote == nil || r.Offset < 0 || r.Length <= 0 || r.Length > remote.ReadMax {
+			return nil, errRequest
+		}
+		data, size, err := remote.Read(context.Background(), *r.Remote, r.Path, r.Offset, r.Length)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"data": data, "size": size}, nil
 	case "remote_fetch":
 		return e.remoteFetch(r)
 	case "remote_progress":

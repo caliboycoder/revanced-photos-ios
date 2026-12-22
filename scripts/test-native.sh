@@ -55,6 +55,9 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   for mode in modern legacy future wrong-host livecontainer original-id missing-id empty-id missing-configuration configuration-abi client-abi service-abi; do
     .build/sideload-identity-test "$mode"
   done
+  # Thumbnails of files on a server, read in pieces
+  clang -fobjc-arc -Wall -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers Media/GSRemoteThumbnail.m tests/remote_thumbnail.m -o .build/remote-thumbnail-test
+  .build/remote-thumbnail-test
   # Native routing contract
   mkdir -p .build
   clang -fobjc-arc -framework Foundation tests/localization.m -o .build/localization-test

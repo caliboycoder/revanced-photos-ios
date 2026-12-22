@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -233,6 +234,7 @@ type davServer struct {
 	files       map[string][]byte
 	auths       atomic.Int32
 	nonce       string
+	noRanges    bool // Answer every GET with the whole file.
 }
 
 func (d *davServer) authorized(r *http.Request) bool {
@@ -298,8 +300,13 @@ func (d *davServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
-		w.Header().Set("Last-Modified", "Sat, 06 May 2023 12:30:00 GMT")
-		w.Write(b)
+		if d.noRanges {
+			w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+			w.Header().Set("Last-Modified", "Sat, 06 May 2023 12:30:00 GMT")
+			w.Write(b)
+			return
+		}
+		http.ServeContent(w, r, "", time.Date(2023, 5, 6, 12, 30, 0, 0, time.UTC), bytes.NewReader(b))
 	default:
 		w.WriteHeader(405)
 	}
@@ -351,6 +358,31 @@ func TestWebDAV(t *testing.T) {
 			if _, err := List(ctx, s, "/a/../../etc"); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("dot-dot path: %v", err)
 			}
+			// Ranged reads for thumbnails.
+			for _, c := range []struct {
+				off  int64
+				n    int
+				want []byte
+			}{{0, 16, jpeg[:16]}, {100, 50, jpeg[100:150]}, {int64(len(jpeg)) - 10, 100, jpeg[len(jpeg)-10:]}, {int64(len(jpeg)), 10, []byte{}}} {
+				data, size, err := Read(ctx, s, "/Photos/IMG 1.jpg", c.off, c.n)
+				if err != nil || size != int64(len(jpeg)) || !bytes.Equal(data, c.want) {
+					t.Fatalf("read %d+%d: %d bytes of %d, %v", c.off, c.n, len(data), size, err)
+				}
+			}
+			if _, _, err := Read(ctx, s, "/Photos/none.jpg", 0, 10); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("read missing: %v", err)
+			}
+			if _, _, err := Read(ctx, bad, "/Photos/IMG 1.jpg", 0, 10); !errors.Is(err, ErrAuth) {
+				t.Fatalf("read without sign-in: %v", err)
+			}
+			dav.noRanges = true
+			if data, size, err := Read(ctx, s, "/Photos/IMG 1.jpg", 0, 8); err != nil || size != int64(len(jpeg)) || !bytes.Equal(data, jpeg[:8]) {
+				t.Fatalf("no ranges, start: %v", err)
+			}
+			if _, _, err := Read(ctx, s, "/Photos/IMG 1.jpg", 8, 8); !errors.Is(err, ErrServer) {
+				t.Fatalf("no ranges, middle: %v", err)
+			}
+			dav.noRanges = false
 		})
 	}
 }

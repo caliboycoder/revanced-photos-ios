@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeServices answers requests for any host: the rewrite puts the real host first in
@@ -106,6 +107,8 @@ func TestAlbumKinds(t *testing.T) {
 		"https://www.icloud.com/sharedalbum/en-us/#B1e5ZhN2vMlt0Z":                                     "icloud_shared_album",
 		"https://share.icloud.com/photos/0AziOmDe1WNzvXgu_t4uOStgg":                                    "icloud_link",
 		"https://www.icloud.com/photos/#0AziOmDe1WNzvXgu_t4uOStgg":                                     "icloud_link",
+		"https://photos.icloud.com/shared/album/0bdZYPjRYBpqLBb8g0O5jkHOw":                             "icloud_link",
+		"https://photos.icloud.com/photos":                                                             "",
 		"https://www.icloud.com/iclouddrive/0abc#file":                                                 "",
 		"https://www.dropbox.com/s/abc/IMG_1.JPG":                                                      "",
 		"https://example.com/photo.jpg":                                                                "",
@@ -546,5 +549,62 @@ func TestAlbumTruncated(t *testing.T) {
 	album, err := ExpandLink(context.Background(), "https://photos.google.com/share/AF1QipAlbum0000001?key=S2V5S2V5S2V5S2V5")
 	if err != nil || len(album.Items) != MaxAlbumItems || !album.Truncated {
 		t.Fatalf("%d items, truncated %v, %v", len(album.Items), album != nil && album.Truncated, err)
+	}
+}
+
+// The newer iCloud Shared Albums (photos.icloud.com/shared/album/GUID) resolve to a
+// SharedCollection zone read like an iCloud Link; record names may hold "+" and "/".
+func TestICloudSharedCollection(t *testing.T) {
+	f := newFakeServices(t)
+	const guid = "0bdZYPjRYBpqLBb8g0O5jkHOw"
+	f.handle("ckdatabasews.icloud.com", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"results":[{"containerIdentifier":"com.apple.photos.cloud","databaseScope":"SHARED",
+		  "zoneID":{"zoneName":"SharedCollection-BD74E994","ownerRecordName":"_owner","zoneType":"REGULAR_CUSTOM_ZONE"},
+		  "share":{"recordName":"cloudkit.zoneshare","recordType":"cloudkit.share","fields":{"cloudkit.title":{"value":"Trip","type":"STRING"}}},
+		  "anonymousPublicAccess":{"token":"tok","tokenTTL":1200000,"databasePartition":"https://p120-ckdatabasews.icloud.com:443","resolvedPartitionNumber":120}}]}`)
+	})
+	names := []string{"AbChR98f1g67IiUezKDZyoe+BGus", "AQzgdXj+4h+F9FdV8F8C/EPKL5VQ"}
+	master := func(name, file string) map[string]any {
+		return map[string]any{"recordName": name, "recordType": "CPLMaster", "fields": map[string]any{
+			"filenameEnc":    map[string]any{"value": b64(file), "type": "ENCRYPTED_BYTES"},
+			"resOriginalRes": map[string]any{"value": map[string]any{"downloadURL": "https://cvws.icloud-content.com/B/x/${f}", "size": 10}}}}
+	}
+	f.handle("p120-ckdatabasews.icloud.com", func(w http.ResponseWriter, r *http.Request) {
+		v := readJSON(t, r)
+		records := []any{}
+		if strings.HasSuffix(r.URL.Path, "/records/query") {
+			rank := v["query"].(map[string]any)["filterBy"].([]any)[1].(map[string]any)["fieldValue"].(map[string]any)["value"].(float64)
+			if rank == 0 { // Masters first, then their assets, as iCloud sends them.
+				for i, n := range names {
+					records = append(records, master(n, fmt.Sprintf("IMG_%d.PNG", i)))
+				}
+				for i, n := range names {
+					records = append(records, map[string]any{"recordName": fmt.Sprint("asset-", i), "recordType": "CPLAsset", "fields": map[string]any{
+						"masterRef": map[string]any{"value": map[string]any{"recordName": n}}}})
+				}
+			}
+		} else {
+			name := v["records"].([]any)[0].(map[string]any)["recordName"].(string)
+			records = append(records, master(name, "IMG_1.PNG"))
+		}
+		json.NewEncoder(w).Encode(map[string]any{"records": records})
+	})
+	f.handle("cvws.icloud-content.com", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		io.WriteString(w, "\x89PNG\r\n\x1a\n12")
+	})
+	link := "https://photos.icloud.com/shared/album/" + guid
+	album, err := ExpandLink(context.Background(), link)
+	if err != nil || album.Title != "Trip" || len(album.Items) != 2 || album.Items[1].Ref != names[1] || album.Items[1].Name != "IMG_1.PNG" {
+		t.Fatalf("album %+v %v", album, err)
+	}
+	info, err := FetchAlbumItem(context.Background(), link, names[1], t.TempDir(), 0, nil)
+	if err != nil || info.Name != "IMG_1.PNG" || info.Size != 10 {
+		t.Fatalf("fetch %+v %v", info, err)
+	}
+	// The token is kept for its 20 minutes (tokenTTL is in milliseconds), at most 15.
+	v, _ := cmmShares.Load(guid)
+	if left := time.Until(v.(*cmmShare).expires); left < 10*time.Minute {
+		t.Fatalf("token kept for %v", left)
 	}
 }

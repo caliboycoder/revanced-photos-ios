@@ -1,8 +1,8 @@
 package remote
 
-// iCloud Shared Albums (www.icloud.com/sharedalbum/#TOKEN) and iCloud Links
-// (share.icloud.com/photos/GUID), through the public endpoints iCloud.com uses for
-// people without an Apple Account.
+// iCloud Shared Albums (www.icloud.com/sharedalbum/#TOKEN, and the newer
+// photos.icloud.com/shared/album/GUID) and iCloud Links (share.icloud.com/photos/GUID),
+// through the public endpoints iCloud.com uses for people without an Apple Account.
 
 import (
 	"context"
@@ -211,9 +211,16 @@ const photosContainer = "/database/1/com.apple.photos.cloud/production/"
 
 func cmmGUIDOf(u *url.URL) (string, error) {
 	var guid string
-	if strings.ToLower(u.Hostname()) == "share.icloud.com" {
+	switch strings.ToLower(u.Hostname()) {
+	case "share.icloud.com":
 		guid = strings.TrimPrefix(u.Path, "/photos/")
-	} else {
+	case "photos.icloud.com": // "/shared/album/GUID"
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		guid = parts[len(parts)-1]
+		if len(parts) < 2 || parts[0] != "shared" {
+			guid = ""
+		}
+	default:
 		guid = strings.TrimPrefix(u.Fragment, "/")
 	}
 	if i := strings.IndexAny(guid, "/?&#"); i >= 0 {
@@ -372,11 +379,18 @@ func resolveCMM(ctx context.Context, guid string, fresh bool) (*cmmShare, error)
 		return nil, ErrServer
 	}
 	scope := strings.ToLower(r.DatabaseScope)
-	if scope != "shared" && scope != "public" && scope != "private" || !strings.HasPrefix(r.ZoneID.ZoneName, "CMM") {
+	zone := r.ZoneID.ZoneName // CMM-… for iCloud Links, SharedCollection-… for Shared Albums.
+	if scope != "shared" && scope != "public" && scope != "private" ||
+		!strings.HasPrefix(zone, "CMM") && !strings.HasPrefix(zone, "SharedCollection-") {
 		return nil, ErrServer
 	}
-	ttl := time.Duration(access.TokenTTL) * time.Second
-	if ttl <= 0 || ttl > 15*time.Minute {
+	// tokenTTL is in milliseconds (1200000 for 20 minutes); a value too small for that
+	// would be seconds.
+	ttl := time.Duration(access.TokenTTL) * time.Millisecond
+	if ttl < time.Minute {
+		ttl = time.Duration(access.TokenTTL) * time.Second
+	}
+	if ttl <= time.Minute || ttl > 15*time.Minute {
 		ttl = 15 * time.Minute
 	}
 	s := &cmmShare{base: strings.TrimSuffix(base.String(), "/"), scope: scope, token: access.Token,
@@ -457,7 +471,8 @@ func expandICloudLink(ctx context.Context, u *url.URL) (*Album, error) {
 			assets++
 			name := r.reference("masterRef")
 			m, ok := masters[name]
-			if !ok || seen[name] || strings.ContainsAny(name, "/ ") || name == "" {
+			// Record names are base64 ("Ab+c/d…"); the ref is only sent back in JSON.
+			if !ok || seen[name] || name == "" || len(name) > 255 {
 				continue
 			}
 			original, ok := m.asset("resOriginalRes")

@@ -10,6 +10,7 @@ GUNSHOT_HOST_FILES = \
 	Media/GSBatchImport.m \
 	Media/GSFileItems.m \
 	Media/GSRemote.m \
+	Media/GSRemoteThumbnail.m \
 	UI/GSNetworkImport.m \
 	UI/GSAlbumPicker.m \
 	UI/GSAccountMenu.m \

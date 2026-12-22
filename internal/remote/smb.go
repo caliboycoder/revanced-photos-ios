@@ -77,6 +77,7 @@ type smbSession struct {
 	conn    net.Conn
 	session *smb2.Session
 	stop    func() bool
+	shares  map[string]*smb2.Share // Mounted for readAt, while the session is pooled.
 }
 
 // closeTimeout bounds the polite goodbye (log off, unmount): some servers never answer
@@ -85,6 +86,9 @@ var closeTimeout = 500 * time.Millisecond
 
 func (s *smbSession) close() {
 	s.stop()
+	for _, fs := range s.shares {
+		umount(fs)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	_ = s.session.WithContext(ctx).Logoff()
 	cancel()
@@ -101,6 +105,7 @@ func umount(fs *smb2.Share) {
 type smbClient interface {
 	list(ctx context.Context, p string) ([]Entry, error)
 	fetch(ctx context.Context, p, dir string, max int64, progress Progress) (Info, error)
+	readAt(ctx context.Context, p string, off int64, n int) ([]byte, int64, error)
 	close()
 }
 
@@ -252,6 +257,53 @@ func (s *smbSession) fetch(ctx context.Context, p, dir string, max int64, progre
 		mod = t.Unix()
 	}
 	return Info{Name: name, Size: size, Mod: mod}, nil
+}
+
+// readAt reads up to n bytes of a file from off and returns them with the file's size.
+func (s *smbSession) readAt(ctx context.Context, p string, off int64, n int) ([]byte, int64, error) {
+	share, inside, err := splitSMB(p)
+	if err != nil || share == "" || inside == "" {
+		return nil, 0, ErrInvalid
+	}
+	fs := s.shares[share]
+	if fs == nil {
+		if fs, err = s.session.Mount(share); err != nil {
+			return nil, 0, smbError(err)
+		}
+		if s.shares == nil {
+			s.shares = map[string]*smb2.Share{}
+		}
+		s.shares[share] = fs
+	}
+	f, err := fs.WithContext(ctx).Open(inside)
+	if err != nil {
+		return nil, 0, smbError(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, smbError(err)
+	}
+	if info.IsDir() {
+		return nil, 0, ErrInvalid
+	}
+	size := info.Size()
+	if off >= size {
+		return []byte{}, size, nil
+	}
+	// Never past the end: some servers answer that with a reply the client rejects.
+	if left := size - off; int64(n) > left {
+		n = int(left)
+	}
+	buf := make([]byte, n)
+	got, err := f.ReadAt(buf, off)
+	if got < n {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, 0, smbError(err)
+	}
+	return buf, size, nil
 }
 
 func finishSMB(parent context.Context, w *watchdog, err error) error {

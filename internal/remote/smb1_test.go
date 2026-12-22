@@ -80,6 +80,7 @@ type fakeSMB1 struct {
 	corrupt func(n int, reply []byte) []byte
 
 	mu       sync.Mutex
+	conns    []net.Conn
 	setups   int
 	v1Logins int
 	v2Logins int
@@ -155,7 +156,20 @@ func readString16(b []byte) (string, int) {
 	return fromUTF16(b), len(b)
 }
 
+// dropConnections closes every connection, as a server that ends idle sessions.
+func (f *fakeSMB1) dropConnections() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.conns {
+		c.Close()
+	}
+	f.conns = nil
+}
+
 func (f *fakeSMB1) serve(conn net.Conn) {
+	f.mu.Lock()
+	f.conns = append(f.conns, conn)
+	f.mu.Unlock()
 	defer conn.Close()
 	var uid uint16
 	trees := map[uint16]string{}
@@ -682,5 +696,58 @@ func TestSMBProbe(t *testing.T) {
 	fmt.Sscan(port, &n)
 	if _, err := List(ctx, Server{Kind: "smb", Host: host, Port: n}, "/"); !errors.Is(err, ErrRefused) {
 		t.Fatalf("List refused: %v", err)
+	}
+}
+
+func TestSMB1Read(t *testing.T) {
+	shortTimeouts(t)
+	oldIdle := PoolIdle
+	PoolIdle = 300 * time.Millisecond
+	t.Cleanup(func() { PoolIdle = oldIdle })
+	f, s := newFakeSMB1(t)
+	data := make([]byte, 200000)
+	rand.New(rand.NewSource(3)).Read(data)
+	f.add(`\a\big.mov`, data)
+	ctx := context.Background()
+	got, size, err := Read(ctx, s, "/Photos/a/big.mov", 1000, 100000)
+	if err != nil || size != 200000 || !bytes.Equal(got, data[1000:101000]) {
+		t.Fatalf("read: %d of %d, %v", len(got), size, err)
+	}
+	// The next read reuses the connection: no new sign-in.
+	setups := f.count(&f.setups)
+	got, _, err = Read(ctx, s, "/Photos/a/big.mov", 199990, 100)
+	if err != nil || !bytes.Equal(got, data[199990:]) || f.count(&f.setups) != setups {
+		t.Fatalf("end: %d bytes, %v, %d new sign-ins", len(got), err, f.count(&f.setups)-setups)
+	}
+	if got, size, err := Read(ctx, s, "/Photos/a/big.mov", 200000, 10); err != nil || len(got) != 0 || size != 200000 {
+		t.Fatalf("past the end: %d %d %v", len(got), size, err)
+	}
+	// A kept connection the server closed: read again on a new one.
+	f.dropConnections()
+	if got, _, err := Read(ctx, s, "/Photos/a/big.mov", 0, 10); err != nil || !bytes.Equal(got, data[:10]) {
+		t.Fatalf("after the server closed: %v", err)
+	}
+	for p, want := range map[string]error{"/Photos/a/none.jpg": ErrNotFound, "/Photos": ErrInvalid, "/": ErrInvalid, "/Other/x.jpg": ErrNotFound} {
+		if _, _, err := Read(ctx, s, p, 0, 10); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", p, err, want)
+		}
+	}
+	for _, n := range []int{0, -1, ReadMax + 1} {
+		if _, _, err := Read(ctx, s, "/Photos/a/big.mov", 0, n); !errors.Is(err, ErrInvalid) {
+			t.Errorf("length %d: %v", n, err)
+		}
+	}
+	bad := s
+	bad.Password = "wrong"
+	if _, _, err := Read(ctx, bad, "/Photos/a/big.mov", 0, 10); !errors.Is(err, ErrAuth) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	// Unused connections are closed after a while.
+	time.Sleep(3 * PoolIdle)
+	smbPool.Lock()
+	left := len(smbPool.idle)
+	smbPool.Unlock()
+	if left != 0 {
+		t.Fatalf("%d servers still have kept connections", left)
 	}
 }

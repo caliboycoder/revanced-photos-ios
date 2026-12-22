@@ -307,3 +307,32 @@ func TestRemoteExpandPagesAndFetch(t *testing.T) {
 		t.Fatalf("foreign ref %+v", r)
 	}
 }
+
+func TestRemoteRead(t *testing.T) {
+	content := []byte(strings.Repeat("0123456789", 1000))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(content)))
+	}))
+	defer server.Close()
+	e := newEngine(t, nil)
+	srv := map[string]any{"kind": "webdav", "url": server.URL + "/dav"}
+	r := call(t, e, "settings", map[string]any{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": 5, "length": 20})
+	var got struct {
+		Data []byte `json:"data"`
+		Size int64  `json:"size"`
+	}
+	if !r.OK || json.Unmarshal(r.Data, &got) != nil || string(got.Data) != string(content[5:25]) || got.Size != 10000 {
+		t.Fatalf("read %+v", r)
+	}
+	for _, bad := range []map[string]any{
+		{"op": "remote_read", "path": "/a.jpg", "length": 20},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 0},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 300000},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": -1, "length": 20},
+		{"op": "remote_read", "remote": srv, "path": "/", "length": 20},
+	} {
+		if r := call(t, e, "photos", bad); r.OK {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+}

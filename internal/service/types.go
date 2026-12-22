@@ -116,6 +116,8 @@ type Request struct {
 	Max    int64          `json:"max,omitempty"`
 	// Ref is one item of a shared album link (from remote_expand) for remote_fetch.
 	Ref string `json:"ref,omitempty"`
+	// Length is the most bytes remote_read returns (from Offset).
+	Length int `json:"length,omitempty"`
 }
 type Progress struct {
 	State           string

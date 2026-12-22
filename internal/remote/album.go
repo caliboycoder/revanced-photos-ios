@@ -3,7 +3,8 @@ package remote
 // Shared albums and multi-photo links: one link stands for many photos and videos.
 // ExpandLink lists them; FetchAlbumItem downloads one, fetching a fresh download URL
 // when the service hands out short-lived ones. Supported: Google Photos shared albums
-// and links, iCloud Shared Albums, and iCloud Links ("Copy iCloud Link" in Photos).
+// and links, iCloud Shared Albums (the older sharedalbum links and the newer
+// photos.icloud.com/shared/album links), and iCloud Links ("Copy iCloud Link").
 
 import (
 	"bytes"
@@ -60,6 +61,12 @@ func albumKind(u *url.URL) string {
 		}
 	case host == "share.icloud.com":
 		if strings.HasPrefix(u.Path, "/photos/") {
+			return "icloud_link"
+		}
+	case host == "photos.icloud.com":
+		// The newer Shared Albums (photos.icloud.com/shared/album/GUID) are read like
+		// iCloud Links: the same records in a "SharedCollection" zone.
+		if strings.HasPrefix(u.Path, "/shared/") {
 			return "icloud_link"
 		}
 	}

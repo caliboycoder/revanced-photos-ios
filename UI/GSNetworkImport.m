@@ -2,6 +2,8 @@
 #import "../Media/GSFileItems.h"
 #import "../Shared/GSLocalization.h"
 #import "../Shared/IPCProtocol.h"
+#import "../Media/GSRemoteThumbnail.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static const NSUInteger GSMaxLinks = 500;
@@ -76,6 +78,9 @@ static void GSAskToTrust(UIViewController *controller, NSString *fingerprint, BO
 static NSArray<NSDictionary *> *GSListFolder(NSDictionary *server, NSString *path, NSString **word,
                                              NSString **fingerprint) {
     NSMutableArray *entries = [NSMutableArray array];
+    // The out parameters are written after the loop: an object written to them inside
+    // the autorelease pool would be freed when the pool drains.
+    NSString *failure = nil, *untrusted = nil;
     NSInteger cursor = 0;
     while (cursor >= 0) {
         @autoreleasepool {
@@ -90,13 +95,13 @@ static NSArray<NSDictionary *> *GSListFolder(NSDictionary *server, NSString *pat
                 &error);
             if (!page) {
                 NSString *reason = error.userInfo[@"GSCoreError"];
-                *word = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
-                return nil;
+                failure = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
+                break;
             }
             if ([page[@"untrusted"] isKindOfClass:NSString.class]) {
-                *word = @"untrusted";
-                *fingerprint = page[@"untrusted"];
-                return nil;
+                failure = @"untrusted";
+                untrusted = page[@"untrusted"];
+                break;
             }
             NSArray *items = page[@"entries"];
             for (NSDictionary *e in [items isKindOfClass:NSArray.class] ? items : @[])
@@ -108,6 +113,12 @@ static NSArray<NSDictionary *> *GSListFolder(NSDictionary *server, NSString *pat
             if (entries.count > GSMaxServerFiles * 2)
                 break;
         }
+    }
+    if (failure) {
+        *word = failure;
+        if (untrusted)
+            *fingerprint = untrusted;
+        return nil;
     }
     return entries;
 }
@@ -144,6 +155,10 @@ static NSString *GSAlbumReasonText(NSString *word) {
 static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **album,
                                              NSString **word) {
     NSMutableArray *items = [NSMutableArray array];
+    // Written to the out parameters after the loop (see GSListFolder).
+    NSDictionary *first = nil;
+    NSString *failure = nil;
+    BOOL single = NO;
     NSInteger cursor = 0;
     while (cursor >= 0) {
         @autoreleasepool {
@@ -155,13 +170,15 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
                 &error);
             if (!page) {
                 NSString *reason = error.userInfo[@"GSCoreError"];
-                *word = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
-                return nil;
+                failure = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
+                break;
             }
-            if (![page[@"album"] boolValue])
-                return nil;
+            if (![page[@"album"] boolValue]) {
+                single = YES;
+                break;
+            }
             if (cursor == 0)
-                *album = page;
+                first = page;
             NSArray *entries = page[@"items"];
             for (NSDictionary *e in [entries isKindOfClass:NSArray.class] ? entries : @[])
                 if ([e isKindOfClass:NSDictionary.class] &&
@@ -174,6 +191,13 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
                 break;
         }
     }
+    if (failure) {
+        *word = failure;
+        return nil;
+    }
+    if (single)
+        return nil;
+    *album = first;
     return items;
 }
 @interface GSLinksController () <UITextViewDelegate>
@@ -422,6 +446,174 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
 }
 @end
 
+#pragma mark - Thumbnails
+// Thumbnails for the server browser: kept in memory and in Caches, made two at a time
+// from the parts of each file they need (GSRemoteThumbnailCreate).
+static const CGFloat GSThumbnailPoints = 56;
+@interface GSThumbnailStore : NSObject
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *memory;
+@property (nonatomic, strong) NSOperationQueue *queue;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
+@property (nonatomic, strong) NSMutableSet<NSString *> *failed;
+@property (nonatomic, copy) NSString *folder;
+@property (nonatomic) CGFloat scale;
+@end
+@implementation GSThumbnailStore
++ (instancetype)shared {
+    static GSThumbnailStore *store;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        store = [GSThumbnailStore new];
+    });
+    return store;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _memory = [NSCache new];
+        _memory.countLimit = 600;
+        _queue = [NSOperationQueue new];
+        _queue.maxConcurrentOperationCount = 2;
+        _queue.qualityOfService = NSQualityOfServiceUserInitiated;
+        _waiting = [NSMutableDictionary dictionary];
+        _failed = [NSMutableSet set];
+        _scale = UIScreen.mainScreen.scale ?: 2;
+        NSString *caches =
+            NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES)
+                .firstObject;
+        _folder = [caches stringByAppendingPathComponent:@"PixelThumbnails"];
+        NSFileManager *files = NSFileManager.defaultManager;
+        // A bounded cache: start over when it holds many thumbnails.
+        if ([files contentsOfDirectoryAtPath:_folder error:nil].count > 5000)
+            [files removeItemAtPath:_folder error:nil];
+        [files createDirectoryAtPath:_folder
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:nil];
+    }
+    return self;
+}
+// The key of a file's thumbnail: its server, path, size and date.
++ (NSString *)keyForServer:(NSDictionary *)saved path:(NSString *)path entry:(NSDictionary *)e {
+    NSString *text = [NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%lld\n%lld", saved[@"id"] ?: @"",
+                                                saved[@"host"] ?: saved[@"url"] ?: @"", path,
+                                                e[@"n"] ?: @"", [e[@"s"] longLongValue],
+                                                [e[@"m"] longLongValue]];
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:2 * CC_SHA256_DIGEST_LENGTH];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+// A square image: the picture filling it, with rounded corners, and a play mark on videos.
++ (UIImage *)tile:(CGImageRef)picture
+           symbol:(NSString *)symbol
+            video:(BOOL)video
+            scale:(CGFloat)scale {
+    CGFloat side = GSThumbnailPoints;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = scale;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGRect bounds = CGRectMake(0, 0, side, side);
+        [[UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:8] addClip];
+        if (picture) {
+            CGFloat w = CGImageGetWidth(picture), h = CGImageGetHeight(picture);
+            CGFloat fill = MAX(side / w, side / h);
+            CGRect frame =
+                CGRectMake((side - w * fill) / 2, (side - h * fill) / 2, w * fill, h * fill);
+            [[UIImage imageWithCGImage:picture] drawInRect:frame];
+        } else {
+            [UIColor.secondarySystemFillColor setFill];
+            UIRectFill(bounds);
+            UIImage *glyph = [[UIImage systemImageNamed:symbol]
+                imageWithTintColor:UIColor.secondaryLabelColor
+                     renderingMode:UIImageRenderingModeAlwaysOriginal];
+            CGSize g = glyph.size;
+            CGFloat fit = MIN(24 / g.width, 24 / g.height);
+            [glyph drawInRect:CGRectMake((side - g.width * fit) / 2, (side - g.height * fit) / 2,
+                                         g.width * fit, g.height * fit)];
+        }
+        if (picture && video) {
+            CGRect badge = CGRectMake(side - 22, side - 22, 18, 18);
+            [[UIColor colorWithWhite:0 alpha:0.45] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:badge] fill];
+            UIImage *play = [[UIImage systemImageNamed:@"play.fill"]
+                imageWithTintColor:UIColor.whiteColor
+                     renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [play drawInRect:CGRectInset(badge, 5, 4.5)];
+        }
+    }];
+}
++ (UIImage *)placeholder:(BOOL)video {
+    static UIImage *photo, *movie;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGFloat scale = GSThumbnailStore.shared.scale;
+        photo = [self tile:NULL symbol:@"photo" video:NO scale:scale];
+        movie = [self tile:NULL symbol:@"video" video:YES scale:scale];
+    });
+    return video ? movie : photo;
+}
+- (UIImage *)imageForKey:(NSString *)key {
+    return [self.memory objectForKey:key];
+}
+// Calls completion on main with the thumbnail, or with nil when there is none. wanted
+// (any thread) says whether the row is still on screen; one that scrolled away is
+// dropped and asked again when it comes back.
+- (void)loadKey:(NSString *)key
+         server:(NSDictionary *)server
+           path:(NSString *)path
+           size:(long long)size
+          video:(BOOL)video
+         wanted:(BOOL (^)(void))wanted
+     completion:(void (^)(UIImage *image))completion {
+    if ([self.failed containsObject:key])
+        return;
+    NSMutableArray *callers = self.waiting[key];
+    if (callers) {
+        [callers addObject:completion];
+        return;
+    }
+    self.waiting[key] = [NSMutableArray arrayWithObject:completion];
+    NSString *file =
+        [self.folder stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"png"]];
+    CGFloat scale = self.scale;
+    [self.queue addOperationWithBlock:^{
+        UIImage *image = nil;
+        BOOL failed = NO;
+        NSData *saved = [NSData dataWithContentsOfFile:file];
+        if (saved)
+            image = [UIImage imageWithData:saved scale:scale];
+        if (!image && wanted()) {
+            CGImageRef picture = GSRemoteThumbnailCreate(server, path, size, video,
+                                                         GSThumbnailPoints * scale, ^BOOL {
+                                                             return !wanted();
+                                                         });
+            if (picture) {
+                image = [GSThumbnailStore tile:picture symbol:nil video:video scale:scale];
+                CGImageRelease(picture);
+                // PNG keeps the rounded corners transparent.
+                [UIImagePNGRepresentation(image) writeToFile:file atomically:YES];
+            } else
+                failed = wanted(); // Not when it stopped because the row scrolled away.
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSArray *callers = self.waiting[key];
+            [self.waiting removeObjectForKey:key];
+            if (image)
+                [self.memory setObject:image forKey:key];
+            else if (failed)
+                [self.failed addObject:key];
+            if (image)
+                for (void (^caller)(UIImage *) in callers)
+                    caller(image);
+        });
+    }];
+}
+@end
 #pragma mark - Browsing a server
 @interface GSServerBrowserController : UITableViewController
 - (instancetype)initWithServer:(NSDictionary *)saved
@@ -437,6 +629,12 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
 @property (nonatomic, copy) NSString *status;
 @property (nonatomic) BOOL loading, scanning;
 @property (atomic) BOOL stopScan;
+// Thumbnails: the server as the core expects it, and the keys of the rows on screen
+// (read from the thumbnail queue).
+@property (nonatomic, copy) NSDictionary *coreServer;
+@property (nonatomic, strong) NSMutableSet<NSString *> *shownKeys;
+@property (nonatomic, strong) NSMapTable<UITableViewCell *, NSString *> *cellKeys;
+@property (atomic, copy) NSSet<NSString *> *visibleKeys;
 @end
 @implementation GSServerBrowserController
 - (instancetype)initWithServer:(NSDictionary *)saved
@@ -447,6 +645,9 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
         _path = [path copy];
         _upload = [upload copy];
         _folders = _media = @[];
+        _shownKeys = [NSMutableSet set];
+        _visibleKeys = [NSSet set];
+        _cellKeys = [NSMapTable weakToStrongObjectsMapTable];
     }
     return self;
 }
@@ -477,9 +678,46 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     upload.enabled = !self.loading && !self.scanning;
     select.enabled = self.media.count > 0 && !self.scanning;
     self.navigationItem.rightBarButtonItems = @[ upload, select ];
+    // While selecting: Select all / Deselect all in place of Back, as in Photos.
+    if (self.editing) {
+        BOOL all = self.media.count > 0 && [self selectedFileCount] == self.media.count;
+        UIBarButtonItem *every =
+            [[UIBarButtonItem alloc] initWithTitle:all ? GSL(@"Deselect all") : GSL(@"Select all")
+                                             style:UIBarButtonItemStylePlain
+                                            target:self
+                                            action:@selector(toggleSelectAll)];
+        every.enabled = self.media.count > 0 && !self.scanning;
+        self.navigationItem.hidesBackButton = YES;
+        self.navigationItem.leftBarButtonItem = every;
+    } else {
+        self.navigationItem.leftBarButtonItem = nil;
+        self.navigationItem.hidesBackButton = NO;
+    }
+}
+- (NSUInteger)selectedFileCount {
+    NSUInteger count = 0;
+    for (NSIndexPath *p in self.tableView.indexPathsForSelectedRows)
+        if (p.section == 1)
+            count++;
+    return count;
 }
 - (void)toggleSelect {
     [self setEditing:!self.editing animated:YES];
+    [self updateButtons];
+}
+- (void)toggleSelectAll {
+    if (!self.editing || self.status)
+        return;
+    BOOL all = [self selectedFileCount] == self.media.count;
+    for (NSInteger row = 0; row < (NSInteger)self.media.count; row++) {
+        NSIndexPath *p = [NSIndexPath indexPathForRow:row inSection:1];
+        if (all)
+            [self.tableView deselectRowAtIndexPath:p animated:NO];
+        else
+            [self.tableView selectRowAtIndexPath:p
+                                        animated:NO
+                                  scrollPosition:UITableViewScrollPositionNone];
+    }
     [self updateButtons];
 }
 - (void)reload {
@@ -491,6 +729,7 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     [self updateButtons];
     NSDictionary *saved = self.saved;
     NSString *path = self.path;
+    self.coreServer = nil; // Read again: the password or the trusted certificate may have changed.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *word = nil, *fingerprint = nil;
         NSArray *entries = GSListFolder(GSServerForCore(saved), path, &word, &fingerprint);
@@ -570,6 +809,7 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     cell.textLabel.textColor = UIColor.labelColor;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    [self.cellKeys removeObjectForKey:cell];
     if (self.status) {
         cell.textLabel.text = self.status;
         cell.textLabel.textColor = self.loading ? UIColor.secondaryLabelColor : UIColor.labelColor;
@@ -588,8 +828,13 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
         return cell;
     }
     UTType *type = [UTType typeWithFilenameExtension:[e[@"n"] pathExtension]];
-    cell.imageView.image =
-        [UIImage systemImageNamed:[type conformsToType:UTTypeMovie] ? @"video" : @"photo"];
+    BOOL video = [type conformsToType:UTTypeMovie];
+    NSString *key = [GSThumbnailStore keyForServer:self.saved path:self.path entry:e];
+    UIImage *thumbnail = [GSThumbnailStore.shared imageForKey:key];
+    cell.imageView.image = thumbnail ?: [GSThumbnailStore placeholder:video];
+    [self.cellKeys setObject:key forKey:cell];
+    if (!thumbnail)
+        [self loadThumbnail:e key:key video:video];
     NSMutableArray *parts = [NSMutableArray array];
     long long size = [e[@"s"] longLongValue], mod = [e[@"m"] longLongValue];
     if (size > 0)
@@ -604,12 +849,58 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     cell.detailTextLabel.text = [parts componentsJoinedByString:@" · "];
     return cell;
 }
+// The thumbnail of a file row, made off main; the row is updated if still on screen.
+- (void)loadThumbnail:(NSDictionary *)e key:(NSString *)key video:(BOOL)video {
+    if (!self.coreServer)
+        self.coreServer = GSServerForCore(self.saved);
+    [self.shownKeys addObject:key];
+    self.visibleKeys = self.shownKeys;
+    __weak GSServerBrowserController *weak = self;
+    [GSThumbnailStore.shared loadKey:key
+        server:self.coreServer
+        path:GSRemoteJoin(self.path, e[@"n"])
+        size:[e[@"s"] longLongValue]
+        video:video
+        wanted:^BOOL {
+            return [weak.visibleKeys containsObject:key];
+        }
+        completion:^(UIImage *image) {
+            GSServerBrowserController *view = weak;
+            if (!view || view.status)
+                return;
+            for (NSIndexPath *p in view.tableView.indexPathsForVisibleRows) {
+                if (p.section != 1 || p.row >= (NSInteger)view.media.count)
+                    continue;
+                NSDictionary *shown = view.media[p.row];
+                if (![[GSThumbnailStore keyForServer:view.saved path:view.path
+                                               entry:shown] isEqual:key])
+                    continue;
+                UITableViewCell *cell = [view.tableView cellForRowAtIndexPath:p];
+                if (![[view.cellKeys objectForKey:cell] isEqual:key])
+                    continue;
+                cell.imageView.image = image;
+                [cell setNeedsLayout];
+            }
+        }];
+}
+- (void)tableView:(UITableView *)tableView
+    didEndDisplayingCell:(UITableViewCell *)cell
+       forRowAtIndexPath:(NSIndexPath *)path {
+    NSString *key = [self.cellKeys objectForKey:cell];
+    if (!key)
+        return;
+    [self.cellKeys removeObjectForKey:cell];
+    [self.shownKeys removeObject:key];
+    self.visibleKeys = self.shownKeys;
+}
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)path {
     return !self.status && path.section == 1; // Only files can be selected.
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
-    if (self.editing)
-        return; // Selection for upload.
+    if (self.editing) {
+        [self updateButtons]; // Selection for upload: Select all / Deselect all.
+        return;
+    }
     [tableView deselectRowAtIndexPath:path animated:YES];
     if (self.status) {
         if (!self.loading)
@@ -647,6 +938,8 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     [self presentViewController:sheet animated:YES completion:nil];
 }
 - (void)tableView:(UITableView *)tableView didDeselectRowAtIndexPath:(NSIndexPath *)path {
+    if (self.editing)
+        [self updateButtons];
 }
 - (void)send:(NSArray<GSRemoteItem *> *)items {
     if (!items.count || !self.upload)

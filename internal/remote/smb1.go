@@ -723,7 +723,23 @@ func (c *smb1Conn) fetch(ctx context.Context, p, dir string, max int64, progress
 	if err != nil {
 		return Info{}, finishSMB(parent, w, err)
 	}
-	// NT_CREATE_ANDX (MS-CIFS 2.2.4.64).
+	fid, size, mod, err := c.open(tid, inside)
+	if err != nil {
+		return Info{}, finishSMB(parent, w, err)
+	}
+	defer c.closeFile(tid, fid)
+	file := &smb1File{c: c, tid: tid, fid: fid, size: size}
+	cleanName := CleanName(path.Base(inside))
+	written, err := copyFile(ctx, w, file, dir, cleanName, size, max, progress)
+	if err != nil {
+		return Info{}, finishSMB(parent, w, err)
+	}
+	return Info{Name: cleanName, Size: written, Mod: mod}, nil
+}
+
+// open opens a file for reading (NT_CREATE_ANDX, MS-CIFS 2.2.4.64) and returns its
+// handle, size and modification time; a folder is ErrInvalid.
+func (c *smb1Conn) open(tid uint16, inside string) (uint16, int64, int64, error) {
 	name := utf16z(smb1Path(inside))
 	words := make([]byte, 48)
 	words[0] = 0xFF
@@ -737,27 +753,52 @@ func (c *smb1Conn) fetch(ctx context.Context, p, dir string, max int64, progress
 	bytes = append(bytes, name...)
 	r, err := c.call(smb1NTCreateAndX, tid, words, bytes)
 	if err != nil {
-		return Info{}, finishSMB(parent, w, err)
+		return 0, 0, 0, err
 	}
 	if len(r.words) < 68 {
-		return Info{}, ErrServer
+		return 0, 0, 0, ErrServer
 	}
 	fid := le16(r.words, 5)
-	defer func() {
-		_, _ = c.call(smb1Close, tid, []byte{byte(fid), byte(fid >> 8), 0xFF, 0xFF, 0xFF, 0xFF}, nil)
-	}()
 	if r.words[67] != 0 {
-		return Info{}, ErrInvalid // A folder.
+		c.closeFile(tid, fid)
+		return 0, 0, 0, ErrInvalid // A folder.
 	}
-	size := int64(le64(r.words, 55) & (1<<63 - 1))
-	mod := unixTime(le64(r.words, 27))
-	file := &smb1File{c: c, tid: tid, fid: fid, size: size}
-	cleanName := CleanName(path.Base(inside))
-	written, err := copyFile(ctx, w, file, dir, cleanName, size, max, progress)
+	return fid, int64(le64(r.words, 55) & (1<<63 - 1)), unixTime(le64(r.words, 27)), nil
+}
+
+func (c *smb1Conn) closeFile(tid, fid uint16) {
+	_, _ = c.call(smb1Close, tid, []byte{byte(fid), byte(fid >> 8), 0xFF, 0xFF, 0xFF, 0xFF}, nil)
+}
+
+// readAt reads up to n bytes of a file from off.
+func (c *smb1Conn) readAt(ctx context.Context, p string, off int64, n int) ([]byte, int64, error) {
+	share, inside, err := splitSMB(p)
+	if err != nil || share == "" || inside == "" {
+		return nil, 0, ErrInvalid
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.Close() })
+	defer stop()
+	tid, err := c.tree(share)
 	if err != nil {
-		return Info{}, finishSMB(parent, w, err)
+		return nil, 0, smbError(err)
 	}
-	return Info{Name: cleanName, Size: written, Mod: mod}, nil
+	fid, size, _, err := c.open(tid, inside)
+	if err != nil {
+		return nil, 0, smbError(err)
+	}
+	defer c.closeFile(tid, fid)
+	if off >= size {
+		return []byte{}, size, nil
+	}
+	if left := size - off; int64(n) > left {
+		n = int(left)
+	}
+	buf := make([]byte, n)
+	file := &smb1File{c: c, tid: tid, fid: fid, offset: off, size: off + int64(n)}
+	if _, err := io.ReadFull(file, buf); err != nil {
+		return nil, 0, smbError(err)
+	}
+	return buf, size, nil
 }
 
 // close says goodbye briefly (some servers never answer) and closes the connection.
