@@ -6,10 +6,11 @@
 
 long long GSRemoteThumbnailLastFetched;
 
-// Pieces asked from the server: aligned, and kept (the last 64, 8 MB) because ImageIO
-// and AVFoundation read small, overlapping ranges.
-static const long long GSPiece = 128 * 1024;
-static const NSUInteger GSKeptPieces = 64;
+// Pieces asked from the server: aligned, and kept (the last 256, 8 MB) because ImageIO
+// and AVFoundation read small, overlapping ranges. A piece's reply (base64) must stay
+// under the core's 60,000-byte message limit (the core's remote.ReadMax is 40 KB).
+static const long long GSPiece = 32 * 1024;
+static const NSUInteger GSKeptPieces = 256;
 
 @interface GSRemoteReader ()
 @property (nonatomic, copy) NSDictionary *server;
@@ -103,7 +104,7 @@ static const NSUInteger GSKeptPieces = 64;
 #pragma mark - Photos
 
 // Above this, a photo is not read whole for a thumbnail.
-static const long long GSFullReadLimit = 40LL * 1024 * 1024;
+static const long long GSFullReadLimit = 16LL * 1024 * 1024;
 // A JPEG's Exif block (with its preview) is at most 64 KB, near the start.
 static const long long GSExifReach = 512 * 1024;
 

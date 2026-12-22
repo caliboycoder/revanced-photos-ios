@@ -709,8 +709,8 @@ func TestSMB1Read(t *testing.T) {
 	rand.New(rand.NewSource(3)).Read(data)
 	f.add(`\a\big.mov`, data)
 	ctx := context.Background()
-	got, size, err := Read(ctx, s, "/Photos/a/big.mov", 1000, 100000)
-	if err != nil || size != 200000 || !bytes.Equal(got, data[1000:101000]) {
+	got, size, err := Read(ctx, s, "/Photos/a/big.mov", 1000, ReadMax)
+	if err != nil || size != 200000 || !bytes.Equal(got, data[1000:1000+ReadMax]) {
 		t.Fatalf("read: %d of %d, %v", len(got), size, err)
 	}
 	// The next read reuses the connection: no new sign-in.

@@ -16,7 +16,8 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     atomic_fetch_add(&Reads, 1);
     long long offset = [request[@"offset"] longLongValue],
               length = [request[@"length"] longLongValue];
-    assert(offset >= 0 && length > 0 && length <= 256 * 1024);
+    // The core refuses longer reads (remote.ReadMax): their replies would not fit.
+    assert(offset >= 0 && length > 0 && length <= 40 * 1024);
     NSString *local = Files[request[@"path"]];
     if (Offline || !local) {
         if (error)
@@ -33,7 +34,16 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         data = [file readDataOfLength:(NSUInteger)MIN(length, size - offset)];
     }
     [file closeFile];
-    return @{@"data" : [data base64EncodedStringWithOptions:0], @"size" : @(size)};
+    NSDictionary *reply = @{@"data" : [data base64EncodedStringWithOptions:0], @"size" : @(size)};
+    // As the core sends it: an envelope that must fit its 60,000-byte message limit.
+    NSData *envelope = [NSJSONSerialization dataWithJSONObject:@{
+        @"ok" : @YES,
+        @"data" : reply
+    }
+                                                       options:0
+                                                         error:nil];
+    assert(envelope.length <= 60000);
+    return reply;
 }
 
 static CGImageRef Noise(size_t width, size_t height) {
@@ -50,9 +60,10 @@ static CGImageRef Noise(size_t width, size_t height) {
 }
 
 // nil when this Mac cannot write the format (HEIC needs a HEVC encoder).
-static NSString *WriteImage(NSString *directory, NSString *name, UTType *type, BOOL thumbnail) {
+static NSString *WriteImage(NSString *directory, NSString *name, UTType *type, BOOL thumbnail,
+                            size_t width, size_t height) {
     NSString *path = [directory stringByAppendingPathComponent:name];
-    CGImageRef image = Noise(4000, 3000);
+    CGImageRef image = Noise(width, height);
     CGImageDestinationRef destination =
         CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],
                                         (__bridge CFStringRef)type.identifier, 1, NULL);
@@ -152,24 +163,32 @@ int main(void) {
                                 withIntermediateDirectories:YES
                                                  attributes:nil
                                                       error:nil];
-        const long long piece = 128 * 1024;
+        const long long piece = 32 * 1024;
         // A JPEG's Exif preview: only the start of the file is read, and it is turned
         // like the photo.
-        NSString *jpeg = WriteImage(directory, @"a.jpg", UTTypeJPEG, YES);
+        NSString *jpeg = WriteImage(directory, @"a.jpg", UTTypeJPEG, YES, 4000, 3000);
         assert(jpeg && SizeOf(jpeg) > 20 * piece);
-        Check(@"/Photos/a.jpg", jpeg, NO, piece, YES);
+        Check(@"/Photos/a.jpg", jpeg, NO, 4 * piece, YES);
         // Anything else is read whole (under the limit), never decoded from a part.
-        NSString *plain = WriteImage(directory, @"f.jpg", UTTypeJPEG, NO);
+        NSString *plain = WriteImage(directory, @"f.jpg", UTTypeJPEG, NO, 2000, 1500);
         assert(plain);
         Check(@"/Photos/f.jpg", plain, NO, SizeOf(plain) + 4 * piece, YES);
-        NSString *heic = WriteImage(directory, @"b.heic", UTTypeHEIC, YES);
+        NSString *heic = WriteImage(directory, @"b.heic", UTTypeHEIC, YES, 2000, 1500);
         if (heic)
             Check(@"/Photos/b.heic", heic, NO, SizeOf(heic) + 4 * piece, YES);
         else
             NSLog(@"No HEIC encoder here: HEIC case skipped");
-        NSString *png = WriteImage(directory, @"c.png", UTTypePNG, NO);
+        NSString *png = WriteImage(directory, @"c.png", UTTypePNG, NO, 2000, 1500);
         assert(png);
         Check(@"/Photos/c.png", png, NO, SizeOf(png) + 4 * piece, YES);
+        // Over the limit (16 MB) and without an Exif preview: no thumbnail, and no more
+        // than the first piece read.
+        NSString *huge = WriteImage(directory, @"g.png", UTTypePNG, NO, 4000, 3000);
+        assert(huge && SizeOf(huge) > 16 * 1024 * 1024);
+        Files[@"/Photos/g.png"] = huge;
+        assert(!GSRemoteThumbnailCreate(@{@"kind" : @"smb", @"host" : @"nas"}, @"/Photos/g.png",
+                                        SizeOf(huge), NO, 180, nil));
+        assert(GSRemoteThumbnailLastFetched <= piece);
         // Movies, with their index first or last: never the whole file.
         NSString *fast = WriteMovie(directory, @"d.mov", YES);
         NSString *slow = WriteMovie(directory, @"e.mov", NO);

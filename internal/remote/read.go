@@ -20,8 +20,9 @@ import (
 	"time"
 )
 
-// ReadMax bounds one read.
-const ReadMax = 256 << 10
+// ReadMax bounds one read: its reply (base64, about 4/3 of it) must stay under the
+// core's message limit (service.MaxMessage, 60,000 bytes), or it is refused whole.
+const ReadMax = 40 << 10
 
 // ReadTimeout bounds one read.
 var ReadTimeout = 60 * time.Second

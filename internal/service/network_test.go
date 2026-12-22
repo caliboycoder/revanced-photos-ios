@@ -309,7 +309,7 @@ func TestRemoteExpandPagesAndFetch(t *testing.T) {
 }
 
 func TestRemoteRead(t *testing.T) {
-	content := []byte(strings.Repeat("0123456789", 1000))
+	content := []byte(strings.Repeat("0123456789\xff\x00\x10", 12000)) // 156 KB, binary.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(content)))
 	}))
@@ -321,13 +321,32 @@ func TestRemoteRead(t *testing.T) {
 		Data []byte `json:"data"`
 		Size int64  `json:"size"`
 	}
-	if !r.OK || json.Unmarshal(r.Data, &got) != nil || string(got.Data) != string(content[5:25]) || got.Size != 10000 {
+	if !r.OK || json.Unmarshal(r.Data, &got) != nil || string(got.Data) != string(content[5:25]) || got.Size != int64(len(content)) {
 		t.Fatalf("read %+v", r)
+	}
+	// The largest reads, as the app makes them for thumbnails: every reply fits the
+	// message limit (a larger one would be refused whole) and the bytes add up.
+	var whole []byte
+	for offset := 0; offset < len(content); offset += remote.ReadMax {
+		b, _ := json.Marshal(map[string]any{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": offset, "length": remote.ReadMax})
+		raw := e.HandleJSON(b, "settings")
+		var r reply
+		if json.Unmarshal(raw, &r) != nil || !r.OK || len(raw) > MaxMessage {
+			t.Fatalf("read at %d: %d bytes: %.100s", offset, len(raw), raw)
+		}
+		var page struct {
+			Data []byte `json:"data"`
+		}
+		json.Unmarshal(r.Data, &page)
+		whole = append(whole, page.Data...)
+	}
+	if string(whole) != string(content) {
+		t.Fatalf("pieces: %d bytes", len(whole))
 	}
 	for _, bad := range []map[string]any{
 		{"op": "remote_read", "path": "/a.jpg", "length": 20},
 		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 0},
-		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 300000},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": remote.ReadMax + 1},
 		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": -1, "length": 20},
 		{"op": "remote_read", "remote": srv, "path": "/", "length": 20},
 	} {
