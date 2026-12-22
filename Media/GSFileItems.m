@@ -114,6 +114,15 @@ NSDate *GSXMPCaptureDate(NSData *xmp) {
     return nil;
 }
 
+BOOL GSIsMediaFileName(NSString *name) {
+    // "._name.MOV" files are macOS metadata that external drives often carry, not media.
+    if ([name hasPrefix:@"._"])
+        return NO;
+    UTType *type = [UTType typeWithFilenameExtension:name.pathExtension];
+    return type && ([type conformsToType:UTTypeImage] || [type conformsToType:UTTypeMovie] ||
+                    [type conformsToType:UTTypeAudiovisualContent]);
+}
+
 BOOL GSIsSidecarFile(NSURL *url) {
     return [url.pathExtension.lowercaseString isEqual:@"xmp"] &&
            ![url.lastPathComponent hasPrefix:@"._"];

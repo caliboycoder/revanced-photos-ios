@@ -333,7 +333,8 @@ static NSError *GSImportStepError(GSImportStep step, NSError *underlying) {
 // The queue keeps a full copy of each file until it is uploaded; leave room for
 // Google Photos and iOS. Available capacity includes space iOS can free.
 static const long long GSFreeSpaceMargin = 512LL * 1024 * 1024;
-static BOOL GSEnoughSpace(long long bytes) {
+// Free bytes iOS can make available (it can purge caches), or -1 if unknown.
+static long long GSAvailableSpace(void) {
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask]
                          .firstObject;
@@ -342,8 +343,21 @@ static BOOL GSEnoughSpace(long long bytes) {
                             forKey:NSURLVolumeAvailableCapacityForImportantUsageKey
                              error:nil] ||
         ![free isKindOfClass:NSNumber.class] || free.longLongValue <= 0)
+        return -1;
+    return free.longLongValue;
+}
+static BOOL GSEnoughSpace(long long bytes) {
+    long long free = GSAvailableSpace();
+    if (free < 0)
         return YES; // Unknown: let the copy itself report a full disk.
-    return bytes + GSFreeSpaceMargin <= free.longLongValue;
+    return bytes + GSFreeSpaceMargin <= free;
+}
+long long GSRemoteDownloadLimit(void) {
+    long long free = GSAvailableSpace();
+    if (free < 0)
+        return -1;
+    // The download and then its copy in the queue both need room, plus the margin.
+    return MAX(0LL, (free - GSFreeSpaceMargin) / 2);
 }
 NSString *GSImportFilesForAsset(NSArray<NSURL *> *files, NSString *account, NSString *quality,
                                 NSDate *date, NSString *asset, NSError **error) {

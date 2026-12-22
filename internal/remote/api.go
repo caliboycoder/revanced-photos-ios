@@ -1,0 +1,108 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+)
+
+// ListTimeout bounds one folder listing.
+var ListTimeout = 2 * time.Minute
+
+// Reason reduces any error to the fixed reasons above, so nothing else (paths, server
+// replies, credentials) ever reaches the app.
+func Reason(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var untrusted *UntrustedError
+	if errors.As(err, &untrusted) {
+		return untrusted
+	}
+	for _, known := range []error{ErrAuth, ErrNotFound, ErrUnreachable, ErrTimeout, ErrNotMedia,
+		ErrUnsupportedLink, ErrNoSpace, ErrCancelled, ErrServer, ErrInvalid} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	if ctx.Err() != nil {
+		return ErrCancelled
+	}
+	mapped := networkError(err)
+	if mapped != err {
+		return Reason(ctx, mapped)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrTimeout
+	}
+	return ErrServer
+}
+
+func validPath(p string) bool {
+	return len(p) <= 4096 && !strings.ContainsRune(p, 0) && !strings.Contains("/"+p+"/", "/../")
+}
+
+// List returns the entries of a folder. On SMB, "/" lists the shares.
+func List(ctx context.Context, s Server, p string) ([]Entry, error) {
+	if !validPath(p) {
+		return nil, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, ListTimeout)
+	defer cancel()
+	var entries []Entry
+	var err error
+	switch s.Kind {
+	case "smb":
+		var session *smbSession
+		if session, err = dialSMB(ctx, s); err == nil {
+			entries, err = session.list(ctx, p)
+			session.close()
+		}
+	case "webdav":
+		var dav *davClient
+		if dav, err = newDAV(s); err == nil {
+			entries, err = dav.list(ctx, p)
+		}
+	default:
+		err = ErrInvalid
+	}
+	return entries, Reason(ctx, err)
+}
+
+// Fetch downloads one file from a server into dir.
+func Fetch(ctx context.Context, s Server, p, dir string, max int64, progress Progress) (Info, error) {
+	if !validPath(p) || strings.Trim(p, "/") == "" {
+		return Info{}, ErrInvalid
+	}
+	var info Info
+	var err error
+	switch s.Kind {
+	case "smb":
+		var session *smbSession
+		if session, err = dialSMB(ctx, s); err == nil {
+			info, err = session.fetch(ctx, p, dir, max, progress)
+			session.close()
+		}
+	case "webdav":
+		var dav *davClient
+		if dav, err = newDAV(s); err == nil {
+			info, err = dav.fetch(ctx, p, dir, max, progress)
+		}
+	default:
+		err = ErrInvalid
+	}
+	if err != nil {
+		return Info{}, Reason(ctx, err)
+	}
+	return info, nil
+}
+
+// Link downloads the photo or video behind a link into dir.
+func Link(ctx context.Context, raw, dir string, max int64, progress Progress) (Info, error) {
+	info, err := FetchLink(ctx, raw, dir, max, progress)
+	if err != nil {
+		return Info{}, Reason(ctx, err)
+	}
+	return info, nil
+}

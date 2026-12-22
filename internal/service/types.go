@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+
+	"github.com/tqmane/gunshot/internal/remote"
 )
 
 const MaxMessage = 60000
@@ -105,6 +107,13 @@ type Request struct {
 	// Reupload: a new import of media Pixel already uploaded, for an item Google
 	// Photos no longer has. Completed duplicates do not absorb it.
 	Reupload bool `json:"reupload,omitempty"`
+	// remote_* requests: a server or a link, a path on the server, the local folder to
+	// download into, and the most bytes the app has room for (0: no limit).
+	Remote *remote.Server `json:"remote,omitempty"`
+	URL    string         `json:"url,omitempty"`
+	Path   string         `json:"path,omitempty"`
+	Dest   string         `json:"dest,omitempty"`
+	Max    int64          `json:"max,omitempty"`
 }
 type Progress struct {
 	State           string

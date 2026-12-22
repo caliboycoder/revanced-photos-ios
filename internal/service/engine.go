@@ -36,6 +36,8 @@ type Engine struct {
 	uploadedList []uploadedRecord
 	wg           sync.WaitGroup
 	fault        bool
+	// remote: downloads from links and network servers (network.go); own lock.
+	remote remoteState
 }
 
 func Open(root string, runner Runner) (*Engine, error) {
