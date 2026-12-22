@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tqmane/gunshot/internal/remote"
 )
 
 type reply struct {
@@ -206,5 +209,101 @@ func TestRemoteUntrustedCertificateReply(t *testing.T) {
 	r = call(t, e, "settings", map[string]any{"op": "remote_list", "remote": map[string]any{"kind": "webdav", "url": server.URL + "/dav", "pin": data.Untrusted, "user": "u", "password": "hunter2"}, "path": "/"})
 	if strings.Contains(string(r.Data), "hunter2") {
 		t.Fatal("password in reply")
+	}
+}
+
+func TestRemoteExpandPagesAndFetch(t *testing.T) {
+	// A Google Photos album of 900 items, served locally for every host.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/photos.google.com/"):
+			r.ParseForm()
+			var envelope [][][]any
+			json.Unmarshal([]byte(r.PostForm.Get("f.req")), &envelope)
+			var inner []any
+			json.Unmarshal([]byte(envelope[0][0][1].(string)), &inner)
+			start := 0
+			if token, ok := inner[1].(string); ok {
+				fmt.Sscan(token, &start)
+			}
+			var items []any
+			for i := start; i < start+300 && i < 900; i++ {
+				items = append(items, []any{fmt.Sprintf("AF1QipItem%06d", i), []any{fmt.Sprintf("https://lh3.googleusercontent.com/pw/%s%06d", strings.Repeat("x", 120), i)}, 1700000000000})
+			}
+			next := ""
+			if start+300 < 900 {
+				next = fmt.Sprint(start + 300)
+			}
+			payload, _ := json.Marshal([]any{nil, items, next, []any{"album", "Holiday"}})
+			b, _ := json.Marshal([]any{[]any{"wrb.fr", "snAcKc", string(payload)}})
+			fmt.Fprintf(w, ")]}'\n%s", b)
+		case strings.HasPrefix(r.URL.Path, "/lh3.googleusercontent.com/"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Disposition", `attachment; filename="IMG_7.JPG"`)
+			w.Write([]byte("\xff\xd8\xff\xe0 photo"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	remote.RewriteForTests(func(u *url.URL) *url.URL {
+		c := *u
+		c.Scheme, c.Host, c.Path, c.RawPath = "http", local, "/"+u.Hostname()+u.Path, ""
+		return &c
+	})
+	defer remote.RewriteForTests(nil)
+	e := newEngine(t, nil)
+	link := "https://photos.google.com/share/AF1QipAlbum0000001?key=S2V5S2V5S2V5S2V5"
+	var items []map[string]any
+	pages := 0
+	for cursor := 0; cursor >= 0; pages++ {
+		r := call(t, e, "settings", map[string]any{"op": "remote_expand", "url": link, "cursor": cursor})
+		if !r.OK || len(r.Data) > 60000 {
+			t.Fatalf("page %d: %+v (%d bytes)", pages, r, len(r.Data))
+		}
+		var page struct {
+			Album bool             `json:"album"`
+			Kind  string           `json:"kind"`
+			Title string           `json:"title"`
+			Items []map[string]any `json:"items"`
+			Next  int              `json:"next"`
+			Total int              `json:"total"`
+		}
+		json.Unmarshal(r.Data, &page)
+		if !page.Album || page.Kind != "google_photos" || page.Title != "Holiday" || page.Total != 900 {
+			t.Fatalf("page %+v", page)
+		}
+		items = append(items, page.Items...)
+		cursor = page.Next
+	}
+	if len(items) != 900 || pages < 2 || items[899]["d"].(float64) != 1700000000 {
+		t.Fatalf("%d items in %d pages", len(items), pages)
+	}
+	dest := t.TempDir()
+	r := call(t, e, "photos", map[string]any{"op": "remote_fetch", "id": "a-1", "url": link, "ref": items[7]["r"], "dest": dest})
+	if !r.OK || !strings.Contains(string(r.Data), `"name":"IMG_7.JPG"`) {
+		t.Fatalf("fetch %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "IMG_7.JPG")); err != nil {
+		t.Fatal(err)
+	}
+	// A link to one file is not an album; a ref needs its link.
+	r = call(t, e, "settings", map[string]any{"op": "remote_expand", "url": "https://example.com/a.jpg"})
+	if !r.OK || string(r.Data) != `{"album":false}` {
+		t.Fatalf("file link %+v", r)
+	}
+	for _, bad := range []map[string]any{
+		{"op": "remote_expand"},
+		{"op": "remote_expand", "url": link, "cursor": 5000},
+		{"op": "remote_fetch", "id": "a-2", "ref": "p:x", "dest": dest},
+	} {
+		if r := call(t, e, "photos", bad); r.OK {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+	r = call(t, e, "photos", map[string]any{"op": "remote_fetch", "id": "a-3", "url": link, "ref": "p:https://evil.example/x", "dest": dest})
+	if r.OK || r.Error != "invalid_request" {
+		t.Fatalf("foreign ref %+v", r)
 	}
 }

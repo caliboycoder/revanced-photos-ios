@@ -94,9 +94,11 @@ static NSArray<NSURL *> *GSFetchRemote(GSRemoteItem *item, NSURL *directory, GSI
         @"dest" : directory.path,
         @"max" : @(MAX(limit, 0LL))
     } mutableCopy];
-    if (item.url.length)
+    if (item.url.length) {
         request[@"url"] = item.url;
-    else {
+        if (item.ref.length)
+            request[@"ref"] = item.ref;
+    } else {
         request[@"remote"] = item.server ?: @{};
         request[@"path"] = item.path ?: @"";
     }
@@ -148,6 +150,20 @@ static NSArray<NSURL *> *GSFetchRemote(GSRemoteItem *item, NSURL *directory, GSI
     NSURL *file = [directory URLByAppendingPathComponent:name];
     long long mod = [reply[@"mod"] longLongValue];
     *date = item.date ?: (mod > 0 ? [NSDate dateWithTimeIntervalSince1970:mod] : NSDate.date);
+    // A Live Photo from an iCloud Link comes with its video; they upload as one Live
+    // Photo when the queue confirms they belong together, else the still alone.
+    NSString *pair = reply[@"pair"];
+    if ([pair isKindOfClass:NSString.class] && pair.length && ![pair containsString:@"/"] &&
+        ![pair isEqual:name]) {
+        NSURL *video = [directory URLByAppendingPathComponent:pair];
+        NSDictionary *live = GSRequest(
+            @{@"op" : @"live_pair",
+              @"paths" : @[ file.path, video.path ]},
+            nil);
+        if ([live[@"live"] boolValue])
+            return @[ file, video ];
+        [NSFileManager.defaultManager removeItemAtURL:video error:nil];
+    }
     return @[ file ];
 }
 // What a failed download means for the batch: a reason to stop (*stop), or the item's

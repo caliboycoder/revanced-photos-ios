@@ -41,7 +41,7 @@ static NSDictionary *RemoteReply(NSDictionary *request, NSError **error) {
     NSString *dest = request[@"dest"];
     assert([dest hasPrefix:NSTemporaryDirectory()] && [request[@"id"] length] == 36);
     LastMax = [request[@"max"] longLongValue];
-    NSString *key = request[@"url"] ?: request[@"path"];
+    NSString *key = request[@"ref"] ?: request[@"url"] ?: request[@"path"];
     NSString *how = RemoteBehaviour[key] ?: @"ok";
     if ([how isEqual:@"slow"])
         [NSThread sleepForTimeInterval:1.2]; // Long enough for a progress poll.
@@ -57,6 +57,16 @@ static NSDictionary *RemoteReply(NSDictionary *request, NSError **error) {
                              encoding:NSUTF8StringEncoding
                                 error:nil]);
         return @{@"name" : name, @"size" : @6, @"mod" : @456};
+    }
+    if ([how isEqual:@"live"] || [how isEqual:@"notlive"]) { // A still and its video.
+        NSString *name = [key.lastPathComponent stringByAppendingPathExtension:@"HEIC"];
+        NSString *video = [how stringByAppendingPathExtension:@"MOV"];
+        for (NSString *file in @[ name, video ])
+            assert([@"remote" writeToFile:[dest stringByAppendingPathComponent:file]
+                               atomically:YES
+                                 encoding:NSUTF8StringEncoding
+                                    error:nil]);
+        return @{@"name" : name, @"size" : @12, @"mod" : @456, @"pair" : video};
     }
     if (error)
         *error = [NSError errorWithDomain:@"Gunshot" code:1 userInfo:@{@"GSCoreError" : how}];
@@ -132,6 +142,13 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     }
     if ([request[@"op"] hasPrefix:@"remote_"])
         return RemoteReply(request, error);
+    if ([request[@"op"] isEqual:@"live_pair"]) {
+        NSArray *paths = request[@"paths"];
+        assert(paths.count == 2);
+        for (NSString *p in paths)
+            assert([NSFileManager.defaultManager fileExistsAtPath:p]);
+        return @{@"live" : @([[paths[1] lastPathComponent] isEqual:@"live.MOV"])};
+    }
     assert(NO);
     return nil;
 }
@@ -517,6 +534,30 @@ int main(void) {
         result = RunFiles(@[ file(@"/Photos/a.jpg", 10), file(@"/Photos/b.jpg", 10) ]);
         assert([result[@"stopReason"] isEqual:@"remote_unavailable"] &&
                [result[@"remaining"] intValue] == 2);
+        // Album items: the link and each item's ref. A Live Photo's video joins its still
+        // only when the queue confirms they belong together.
+        GSRemoteItem * (^albumItem)(NSString *) = ^GSRemoteItem *(NSString *ref) {
+            GSRemoteItem *item = [GSRemoteItem new];
+            item.url = @"https://share.icloud.com/photos/0abcdefghijk";
+            item.ref = ref;
+            item.date = [NSDate dateWithTimeIntervalSince1970:789];
+            return item;
+        };
+        RemoteBehaviour = @{@"M1" : @"live", @"M2" : @"notlive"};
+        ExpectedDate = 789; // From the album's listing.
+        before = Queued;
+        result = RunFiles(@[ albumItem(@"M1") ]);
+        sent = FetchRequests.lastObject;
+        assert(Queued == before + 1 && [sent[@"ref"] isEqual:@"M1"] &&
+               [sent[@"url"] isEqual:@"https://share.icloud.com/photos/0abcdefghijk"]);
+        assert(LastFiles.count == 2 && [[LastFiles[0] lastPathComponent] isEqual:@"M1.HEIC"] &&
+               [[LastFiles[1] lastPathComponent] isEqual:@"live.MOV"]);
+        result = RunFiles(@[ albumItem(@"M2"), albumItem(@"M3") ]);
+        assert(Queued == before + 3 && [[LastFiles[0] lastPathComponent] isEqual:@"M3"]);
+        result = RunFiles(@[ albumItem(@"M2") ]);
+        assert(Queued == before + 4 && LastFiles.count == 1 &&
+               [[LastFiles[0] lastPathComponent] isEqual:@"M2.HEIC"]);
+        ExpectedDate = 123;
         // No room: the batch stops before downloading (a file larger than the room, or none).
         NSUInteger fetches = FetchRequests.count;
         result = RunFiles(@[ file(@"/Photos/big.mov", 5000) ]);

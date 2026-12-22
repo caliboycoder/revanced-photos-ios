@@ -20,7 +20,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash", "integrity", "live_pair", "remote_list", "remote_fetch", "remote_progress", "remote_cancel":
+	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash", "integrity", "live_pair", "remote_list", "remote_expand", "remote_fetch", "remote_progress", "remote_cancel":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "album_batch", "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"

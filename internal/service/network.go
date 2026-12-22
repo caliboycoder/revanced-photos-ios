@@ -27,10 +27,15 @@ type listing struct {
 	at      time.Time
 }
 
+type expansion struct {
+	album *remote.Album
+	at    time.Time
+}
 type remoteState struct {
-	mu        sync.Mutex
-	transfers map[string]*transfer
-	listings  map[string]*listing
+	mu         sync.Mutex
+	transfers  map[string]*transfer
+	listings   map[string]*listing
+	expansions map[string]*expansion
 }
 
 // listingTTL keeps a folder listing for paging; listingKeep bounds the cache.
@@ -54,7 +59,7 @@ func validTransferID(id string) bool {
 
 func remoteOp(op string) bool {
 	switch op {
-	case "remote_list", "remote_fetch", "remote_progress", "remote_cancel":
+	case "remote_list", "remote_expand", "remote_fetch", "remote_progress", "remote_cancel":
 		return true
 	}
 	return false
@@ -67,6 +72,8 @@ func (e *Engine) handleRemote(r Request) (any, error) {
 	switch r.Op {
 	case "remote_list":
 		return e.remoteList(r)
+	case "remote_expand":
+		return e.remoteExpand(r)
 	case "remote_fetch":
 		return e.remoteFetch(r)
 	case "remote_progress":
@@ -159,11 +166,73 @@ func (e *Engine) remoteList(r Request) (any, error) {
 	return map[string]any{"entries": page, "next": next, "total": len(cached.entries)}, nil
 }
 
+// remoteExpand pages the photos and videos of a shared album link: cursor 0 reads the
+// album again, later pages come from that reading. A link to one file answers
+// {"album": false}.
+func (e *Engine) remoteExpand(r Request) (any, error) {
+	if r.URL == "" || len(r.URL) > 4096 || r.Cursor < 0 {
+		return nil, errRequest
+	}
+	sum := sha256.Sum256([]byte(r.URL))
+	key := hex.EncodeToString(sum[:])
+	e.remote.mu.Lock()
+	cached := e.remote.expansions[key]
+	if cached != nil && time.Since(cached.at) > listingTTL {
+		delete(e.remote.expansions, key)
+		cached = nil
+	}
+	e.remote.mu.Unlock()
+	if r.Cursor == 0 || cached == nil {
+		album, err := remote.Expand(context.Background(), r.URL)
+		if errors.Is(err, remote.ErrNotAlbum) {
+			return map[string]any{"album": false}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		cached = &expansion{album: album, at: time.Now()}
+		e.remote.mu.Lock()
+		if e.remote.expansions == nil {
+			e.remote.expansions = map[string]*expansion{}
+		}
+		for len(e.remote.expansions) >= listingKeep { // Drop the oldest.
+			oldest := ""
+			for k, x := range e.remote.expansions {
+				if oldest == "" || x.at.Before(e.remote.expansions[oldest].at) {
+					oldest = k
+				}
+			}
+			delete(e.remote.expansions, oldest)
+		}
+		e.remote.expansions[key] = cached
+		e.remote.mu.Unlock()
+	}
+	items := cached.album.Items
+	if r.Cursor > len(items) {
+		return nil, errRequest
+	}
+	page := []remote.AlbumItem{}
+	size := 0
+	next := -1
+	for i := r.Cursor; i < len(items); i++ {
+		b, _ := json.Marshal(items[i])
+		if len(page) > 0 && size+len(b)+1 > pageBudget {
+			next = i
+			break
+		}
+		page = append(page, items[i])
+		size += len(b) + 1
+	}
+	return map[string]any{"album": true, "kind": cached.album.Kind, "title": cached.album.Title,
+		"reduced": cached.album.Reduced, "truncated": cached.album.Truncated, "items": page, "next": next,
+		"total": len(items)}, nil
+}
+
 // remoteFetch downloads one file (from a server path or a link) into r.Dest. r.Max
 // limits its size (the space the app has for it; 0: no limit). It blocks until done;
 // remote_progress and remote_cancel follow it by r.ID.
 func (e *Engine) remoteFetch(r Request) (any, error) {
-	if !validTransferID(r.ID) || (r.Remote == nil) == (r.URL == "") || r.Max < 0 {
+	if !validTransferID(r.ID) || (r.Remote == nil) == (r.URL == "") || r.Max < 0 || (r.Ref != "" && r.URL == "") {
 		return nil, errRequest
 	}
 	if err := remote.CheckDest(r.Dest, e.root); err != nil {
@@ -194,7 +263,9 @@ func (e *Engine) remoteFetch(r Request) (any, error) {
 	}
 	var info remote.Info
 	var err error
-	if r.URL != "" {
+	if r.Ref != "" {
+		info, err = remote.FetchFromAlbum(ctx, r.URL, r.Ref, r.Dest, r.Max, progress)
+	} else if r.URL != "" {
 		info, err = remote.Link(ctx, r.URL, r.Dest, r.Max, progress)
 	} else {
 		info, err = remote.Fetch(ctx, *r.Remote, r.Path, r.Dest, r.Max, progress)

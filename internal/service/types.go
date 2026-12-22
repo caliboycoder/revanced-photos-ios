@@ -114,6 +114,8 @@ type Request struct {
 	Path   string         `json:"path,omitempty"`
 	Dest   string         `json:"dest,omitempty"`
 	Max    int64          `json:"max,omitempty"`
+	// Ref is one item of a shared album link (from remote_expand) for remote_fetch.
+	Ref string `json:"ref,omitempty"`
 }
 type Progress struct {
 	State           string

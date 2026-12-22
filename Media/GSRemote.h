@@ -7,6 +7,8 @@
 @interface GSRemoteItem : NSObject
 // A link (http or https), or nil.
 @property (nonatomic, copy) NSString *url;
+// One photo or video of the shared album at url (from remote_expand), or nil.
+@property (nonatomic, copy) NSString *ref;
 // The server as the core expects it (GSServerForCore, with its password), and the
 // file's path on it ("/share/folder/IMG_1.HEIC" on SMB, "/folder/IMG_1.HEIC" on WebDAV).
 @property (nonatomic, copy) NSDictionary *server;

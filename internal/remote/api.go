@@ -7,8 +7,12 @@ import (
 	"time"
 )
 
-// ListTimeout bounds one folder listing.
-var ListTimeout = 2 * time.Minute
+// ListTimeout bounds one folder listing; ExpandTimeout the listing of an album link
+// (20,000 items take up to 200 requests).
+var (
+	ListTimeout   = 2 * time.Minute
+	ExpandTimeout = 5 * time.Minute
+)
 
 // Reason reduces any error to the fixed reasons above, so nothing else (paths, server
 // replies, credentials) ever reaches the app.
@@ -92,6 +96,30 @@ func Fetch(ctx context.Context, s Server, p, dir string, max int64, progress Pro
 	default:
 		err = ErrInvalid
 	}
+	if err != nil {
+		return Info{}, Reason(ctx, err)
+	}
+	return info, nil
+}
+
+// Expand lists the photos and videos of a shared album link (ErrNotAlbum for a link
+// to one file).
+func Expand(ctx context.Context, raw string) (*Album, error) {
+	ctx, cancel := context.WithTimeout(ctx, ExpandTimeout)
+	defer cancel()
+	album, err := ExpandLink(ctx, raw)
+	if errors.Is(err, ErrNotAlbum) {
+		return nil, ErrNotAlbum
+	}
+	if err != nil {
+		return nil, Reason(ctx, err)
+	}
+	return album, nil
+}
+
+// FetchFromAlbum downloads one item of a shared album link into dir.
+func FetchFromAlbum(ctx context.Context, raw, ref, dir string, max int64, progress Progress) (Info, error) {
+	info, err := FetchAlbumItem(ctx, raw, ref, dir, max, progress)
 	if err != nil {
 		return Info{}, Reason(ctx, err)
 	}

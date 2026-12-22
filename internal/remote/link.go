@@ -11,12 +11,14 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var driveID = regexp.MustCompile(`^[A-Za-z0-9_-]{10,200}$`)
 
 // DownloadURL turns a share link into a direct download link. Dropbox and Google
-// Drive file links are rewritten; folder and album pages are refused.
+// Drive file links are rewritten; folder and album pages are refused (albums are
+// listed with ExpandLink and their items fetched with FetchAlbumItem).
 func DownloadURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || len(raw) > 4096 {
@@ -78,13 +80,19 @@ func FetchLink(ctx context.Context, raw, dir string, max int64, progress Progres
 	if err != nil {
 		return Info{}, err
 	}
+	return fetchMedia(ctx, u, dir, max, progress)
+}
+
+// fetchMedia downloads the photo or video at u into dir, named after the server's
+// Content-Disposition or the URL. Web pages and other non-media answers are refused.
+func fetchMedia(ctx context.Context, u *url.URL, dir string, max int64, progress Progress) (Info, error) {
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	w := newWatchdog(cancel)
 	defer w.stop()
 	redirects := 0
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, forTransport(u).String(), nil)
 	if err != nil {
 		return Info{}, ErrUnsupportedLink
 	}
@@ -120,6 +128,10 @@ func FetchLink(ctx context.Context, raw, dir string, max int64, progress Progres
 	name := ""
 	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
 		name = params["filename"] // mime decodes filename* into filename.
+		// Some servers (Google Photos) percent-encode a plain filename.
+		if decoded, err := url.PathUnescape(name); err == nil && decoded != name && utf8.ValidString(decoded) {
+			name = decoded
+		}
 	}
 	if name == "" {
 		name = path.Base(resp.Request.URL.Path)

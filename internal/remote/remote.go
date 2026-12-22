@@ -43,6 +43,7 @@ type Info struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	Mod  int64  `json:"mod,omitempty"`
+	Pair string `json:"pair,omitempty"` // A Live Photo's video, next to Name.
 }
 
 // Fixed failure reasons; their text is the reason word sent to the app.

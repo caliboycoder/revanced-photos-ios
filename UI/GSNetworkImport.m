@@ -123,10 +123,65 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDi
 }
 
 #pragma mark - Links
+// Why a shared album link could not be read, in words.
+static NSString *GSAlbumReasonText(NSString *word) {
+    if ([word isEqual:@"not_found"])
+        return GSL(@"The album or link was not found. iCloud Links stop working after 30 days; "
+                   @"check that the album is still shared.");
+    if ([word isEqual:@"auth_failed"])
+        return GSL(@"The album is not shared with everyone who has the link. Share it as a public "
+                   @"link and try again.");
+    if ([word isEqual:@"unreachable"] || [word isEqual:@"timeout"] ||
+        [word isEqual:@"connection_refused"])
+        return GSL(@"Could not reach the service. Check the internet connection.");
+    if ([word isEqual:@"unsupported_link"] || [word isEqual:@"invalid_request"])
+        return GSL(@"This link is not a shared album Pixel can read.");
+    return GSL(@"The service did not answer as expected. Try again later.");
+}
+// The photos and videos of a shared album link, all pages, off main. Returns nil with
+// *word nil for a link to one file, or nil with *word set when the album cannot be
+// read; *album is the first page (kind, title, reduced).
+static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **album,
+                                             NSString **word) {
+    NSMutableArray *items = [NSMutableArray array];
+    NSInteger cursor = 0;
+    while (cursor >= 0) {
+        @autoreleasepool {
+            NSError *error = nil;
+            NSDictionary *page = GSRequest(
+                @{@"op" : @"remote_expand",
+                  @"url" : link,
+                  @"cursor" : @(cursor)},
+                &error);
+            if (!page) {
+                NSString *reason = error.userInfo[@"GSCoreError"];
+                *word = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
+                return nil;
+            }
+            if (![page[@"album"] boolValue])
+                return nil;
+            if (cursor == 0)
+                *album = page;
+            NSArray *entries = page[@"items"];
+            for (NSDictionary *e in [entries isKindOfClass:NSArray.class] ? entries : @[])
+                if ([e isKindOfClass:NSDictionary.class] &&
+                    [e[@"r"] isKindOfClass:NSString.class] && [e[@"r"] length])
+                    [items addObject:e];
+            NSInteger next =
+                [page[@"next"] isKindOfClass:NSNumber.class] ? [page[@"next"] integerValue] : -1;
+            cursor = next > cursor ? next : -1;
+            if (items.count >= GSMaxServerFiles)
+                break;
+        }
+    }
+    return items;
+}
 @interface GSLinksController () <UITextViewDelegate>
 @property (nonatomic, copy) GSRemoteUpload upload;
 @property (nonatomic, strong) UITextView *text;
 @property (nonatomic, strong) UILabel *count;
+@property (nonatomic) BOOL reading;
+@property (atomic) BOOL stopReading;
 @end
 @implementation GSLinksController
 - (instancetype)initWithUpload:(GSRemoteUpload)upload {
@@ -148,8 +203,10 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDi
                                         target:self
                                         action:@selector(send)];
     UILabel *hint = [UILabel new];
-    hint.text = GSL(@"Paste links to photos or videos, one per line (up to 500). Dropbox and "
-                    @"Google Drive file links work; album and folder pages do not.");
+    hint.text = GSL(@"Paste links to photos or videos, or to shared albums, one per line (up to "
+                    @"500). Google Photos albums, iCloud Shared Albums and iCloud Links upload "
+                    @"everything in them. Dropbox and Google Drive file links work; folder links "
+                    @"do not.");
     hint.numberOfLines = 0;
     hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     hint.textColor = UIColor.secondaryLabelColor;
@@ -205,6 +262,8 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDi
     return GSParseLinks(self.text.text ?: @"", GSMaxLinks);
 }
 - (void)update {
+    if (self.reading)
+        return;
     NSUInteger n = self.links.count;
     self.count.text = n ? [NSString stringWithFormat:GSL(@"%lu links"), (unsigned long)n] : nil;
     self.navigationItem.rightBarButtonItem.enabled = n > 0;
@@ -223,20 +282,138 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDi
     [self update];
 }
 - (void)cancel {
+    self.stopReading = YES;
     [self dismissViewControllerAnimated:YES completion:nil];
 }
+- (void)setReading:(BOOL)reading {
+    _reading = reading;
+    self.text.editable = !reading;
+    self.navigationItem.rightBarButtonItem.enabled = !reading && self.links.count > 0;
+    if (!reading)
+        [self update];
+}
+// Shared albums become their photos and videos (read by the core); other links are
+// downloaded one by one.
 - (void)send {
     NSArray *links = self.links;
-    if (!links.count)
+    if (!links.count || self.reading)
         return;
-    NSMutableArray *items = [NSMutableArray arrayWithCapacity:links.count];
-    for (NSString *link in links) {
-        GSRemoteItem *item = [GSRemoteItem new];
-        item.url = link;
-        [items addObject:item];
-    }
-    GSRemoteUpload upload = self.upload;
     [self.view endEditing:YES];
+    self.reading = YES;
+    self.count.text = GSL(@"Reading links…");
+    __weak GSLinksController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<GSRemoteItem *> *items = [NSMutableArray array];
+        NSUInteger albums = 0, inAlbums = 0, singles = 0, unreadable = 0;
+        BOOL reduced = NO, truncated = NO;
+        NSString *failure = nil;
+        for (NSString *link in links) {
+            if (!weak || weak.stopReading)
+                return;
+            if (items.count >= GSMaxServerFiles) {
+                truncated = YES;
+                break;
+            }
+            NSDictionary *album = nil;
+            NSString *word = nil;
+            NSArray<NSDictionary *> *entries = GSExpandLink(link, &album, &word);
+            if (word) {
+                unreadable++;
+                failure = failure ?: word;
+                continue;
+            }
+            if (!entries) {
+                GSRemoteItem *item = [GSRemoteItem new];
+                item.url = link;
+                [items addObject:item];
+                singles++;
+                continue;
+            }
+            albums++;
+            reduced |= [album[@"reduced"] boolValue];
+            truncated |= [album[@"truncated"] boolValue]; // More than 20,000 in the album.
+            for (NSDictionary *e in entries) {
+                if (items.count >= GSMaxServerFiles) {
+                    truncated = YES;
+                    break;
+                }
+                GSRemoteItem *item = [GSRemoteItem new];
+                item.url = link;
+                item.ref = e[@"r"];
+                item.size = MAX([e[@"s"] longLongValue], 0LL);
+                long long date = [e[@"d"] longLongValue];
+                if (date > 0)
+                    item.date = [NSDate dateWithTimeIntervalSince1970:date];
+                [items addObject:item];
+                inAlbums++;
+            }
+            NSString *line =
+                [NSString stringWithFormat:GSL(@"Reading links… %lu photos and videos found"),
+                                           (unsigned long)inAlbums];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (weak.reading)
+                    weak.count.text = line;
+            });
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSLinksController *view = weak;
+            if (!view || view.stopReading)
+                return;
+            view.reading = NO;
+            if (!albums && !unreadable) {
+                [view finish:items];
+                return;
+            }
+            if (!items.count) {
+                NSString *message = unreadable
+                                        ? GSAlbumReasonText(failure)
+                                        : GSL(@"No photos or videos were found in the selection.");
+                GSAlert(view, GSL(@"Upload from links"), message);
+                return;
+            }
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            if (albums)
+                [lines addObject:[NSString stringWithFormat:GSL(@"%lu photos and videos from %lu "
+                                                                @"shared albums."),
+                                                            (unsigned long)inAlbums,
+                                                            (unsigned long)albums]];
+            if (singles)
+                [lines addObject:[NSString stringWithFormat:GSL(@"Also %lu other links."),
+                                                            (unsigned long)singles]];
+            if (truncated)
+                [lines addObject:GSL(@"Only the first 20,000 are uploaded.")];
+            if (reduced)
+                [lines addObject:GSL(@"iCloud Shared Albums keep smaller copies (photos up to "
+                                     @"about 2048 pixels, videos at 720p), and Pixel uploads "
+                                     @"those. An iCloud Link (Share > Copy iCloud Link) has the "
+                                     @"originals.")];
+            if (unreadable)
+                [lines
+                    addObject:[NSString
+                                  stringWithFormat:@"%@ %@",
+                                                   [NSString
+                                                       stringWithFormat:GSL(@"%lu links could "
+                                                                            @"not be read."),
+                                                                        (unsigned long)unreadable],
+                                                   GSAlbumReasonText(failure)]];
+            UIAlertController *confirm =
+                [UIAlertController alertControllerWithTitle:GSL(@"Upload with Pixel")
+                                                    message:[lines componentsJoinedByString:@"\n\n"]
+                                             preferredStyle:UIAlertControllerStyleAlert];
+            [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                                        style:UIAlertActionStyleCancel
+                                                      handler:nil]];
+            [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Upload")
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *action) {
+                                                          [weak finish:items];
+                                                      }]];
+            [view presentViewController:confirm animated:YES completion:nil];
+        });
+    });
+}
+- (void)finish:(NSArray<GSRemoteItem *> *)items {
+    GSRemoteUpload upload = self.upload;
     [self dismissViewControllerAnimated:YES
                              completion:^{
                                  if (upload)
