@@ -513,6 +513,10 @@ int main(void) {
         RemoteBehaviour = @{@"/Photos/a.jpg" : @"unreachable"};
         result = RunFiles(@[ file(@"/Photos/a.jpg", 10) ]);
         assert([result[@"stopReason"] isEqual:@"remote_unavailable"]);
+        RemoteBehaviour = @{@"/Photos/a.jpg" : @"connection_refused"};
+        result = RunFiles(@[ file(@"/Photos/a.jpg", 10), file(@"/Photos/b.jpg", 10) ]);
+        assert([result[@"stopReason"] isEqual:@"remote_unavailable"] &&
+               [result[@"remaining"] intValue] == 2);
         // No room: the batch stops before downloading (a file larger than the room, or none).
         NSUInteger fetches = FetchRequests.count;
         result = RunFiles(@[ file(@"/Photos/big.mov", 5000) ]);

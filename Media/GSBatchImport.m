@@ -168,7 +168,7 @@ static NSString *GSRemoteOutcome(GSRemoteItem *item, NSString *failure, NSString
         *stop = @"remote_auth";
         return nil;
     }
-    if (server && [failure isEqual:@"unreachable"]) {
+    if (server && ([failure isEqual:@"unreachable"] || [failure isEqual:@"connection_refused"])) {
         *stop = @"remote_unavailable";
         return nil;
     }

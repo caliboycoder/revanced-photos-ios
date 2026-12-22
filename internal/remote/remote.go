@@ -47,9 +47,13 @@ type Info struct {
 
 // Fixed failure reasons; their text is the reason word sent to the app.
 var (
-	ErrAuth            = errors.New("auth_failed")
-	ErrNotFound        = errors.New("not_found")
-	ErrUnreachable     = errors.New("unreachable")
+	ErrAuth        = errors.New("auth_failed")
+	ErrNotFound    = errors.New("not_found")
+	ErrUnreachable = errors.New("unreachable")
+	// ErrRefused: the host answered, but nothing listens on that port.
+	ErrRefused = errors.New("connection_refused")
+	// ErrNoShareList: an SMB server did not list its shares; the address must name one.
+	ErrNoShareList     = errors.New("no_share_list")
 	ErrTimeout         = errors.New("timeout")
 	ErrNotMedia        = errors.New("not_media")
 	ErrUnsupportedLink = errors.New("unsupported_link")
@@ -92,8 +96,11 @@ func networkError(err error) error {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return ErrTimeout
 	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return ErrRefused
+	}
 	var dns *net.DNSError
-	if errors.As(err, &dns) || errors.Is(err, syscall.ECONNREFUSED) ||
+	if errors.As(err, &dns) ||
 		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.ErrUnexpectedEOF) {

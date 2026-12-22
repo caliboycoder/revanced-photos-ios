@@ -188,7 +188,7 @@ func TestLinkDownloads(t *testing.T) {
 	if _, err := Link(ctx, server.URL+"/photo.jpg", d, 100, nil); !errors.Is(err, ErrNoSpace) || len(files(t, d)) != 0 {
 		t.Fatalf("max size: %v", err)
 	}
-	if _, err := Link(ctx, "http://127.0.0.1:1/x.jpg", t.TempDir(), 0, nil); !errors.Is(err, ErrUnreachable) {
+	if _, err := Link(ctx, "http://127.0.0.1:1/x.jpg", t.TempDir(), 0, nil); !errors.Is(err, ErrRefused) {
 		t.Fatalf("refused connection: %v", err)
 	}
 }

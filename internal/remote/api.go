@@ -20,8 +20,8 @@ func Reason(ctx context.Context, err error) error {
 	if errors.As(err, &untrusted) {
 		return untrusted
 	}
-	for _, known := range []error{ErrAuth, ErrNotFound, ErrUnreachable, ErrTimeout, ErrNotMedia,
-		ErrUnsupportedLink, ErrNoSpace, ErrCancelled, ErrServer, ErrInvalid} {
+	for _, known := range []error{ErrAuth, ErrNotFound, ErrUnreachable, ErrRefused, ErrNoShareList,
+		ErrTimeout, ErrNotMedia, ErrUnsupportedLink, ErrNoSpace, ErrCancelled, ErrServer, ErrInvalid} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -54,7 +54,7 @@ func List(ctx context.Context, s Server, p string) ([]Entry, error) {
 	var err error
 	switch s.Kind {
 	case "smb":
-		var session *smbSession
+		var session smbClient
 		if session, err = dialSMB(ctx, s); err == nil {
 			entries, err = session.list(ctx, p)
 			session.close()
@@ -79,7 +79,7 @@ func Fetch(ctx context.Context, s Server, p, dir string, max int64, progress Pro
 	var err error
 	switch s.Kind {
 	case "smb":
-		var session *smbSession
+		var session smbClient
 		if session, err = dialSMB(ctx, s); err == nil {
 			info, err = session.fetch(ctx, p, dir, max, progress)
 			session.close()

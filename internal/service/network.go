@@ -212,6 +212,7 @@ func remoteErrorKind(err error) string {
 		return "untrusted_certificate"
 	}
 	for _, known := range []error{remote.ErrAuth, remote.ErrNotFound, remote.ErrUnreachable,
+		remote.ErrRefused, remote.ErrNoShareList,
 		remote.ErrTimeout, remote.ErrNotMedia, remote.ErrUnsupportedLink, remote.ErrNoSpace,
 		remote.ErrCancelled, remote.ErrServer, remote.ErrInvalid} {
 		if errors.Is(err, known) {

@@ -29,6 +29,12 @@ static NSString *GSRemoteReasonText(NSString *word) {
         return GSL(@"Could not reach the server. Check the address and that this iPhone is on the "
                    @"same network. For a server at home, allow Local Network for LiveContainer in "
                    @"iOS Settings > Privacy & Security > Local Network.");
+    if ([word isEqual:@"connection_refused"])
+        return GSL(@"The server is there, but nothing answers at that address and port. An AirPort "
+                   @"Time Capsule has no WebDAV: add it as an SMB server.");
+    if ([word isEqual:@"no_share_list"])
+        return GSL(@"The server did not list its shares. Add the share to the address, for example "
+                   @"smb://nas.local/Photos.");
     if ([word isEqual:@"invalid_request"])
         return GSL(@"Check the address.");
     return GSL(@"The server did not answer as expected. Check that the address points to an "
@@ -551,7 +557,8 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDi
                 if (!entries) {
                     // Without sign-in or a connection, every other folder fails too.
                     if (folders == 1 || [word isEqual:@"auth_failed"] ||
-                        [word isEqual:@"unreachable"] || [word isEqual:@"untrusted"])
+                        [word isEqual:@"unreachable"] || [word isEqual:@"connection_refused"] ||
+                        [word isEqual:@"untrusted"])
                         stop = word;
                     unreadable++;
                     continue;

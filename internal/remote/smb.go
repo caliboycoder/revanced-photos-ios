@@ -34,18 +34,30 @@ const (
 	statusAccountLockedOut   = 0xC0000234
 )
 
+// ntStatusError is the reason for an NTSTATUS failure.
+func ntStatusError(code uint32) error {
+	switch code {
+	case statusAccessDenied, statusNoSuchUser, statusWrongPassword, statusLogonFailure,
+		statusAccountRestriction, statusPasswordExpired, statusAccountDisabled,
+		statusLogonTypeNotGrant, statusAccountLockedOut:
+		return ErrAuth
+	case statusNoSuchFile, statusObjectNameNotFound, statusObjectPathNotFound,
+		statusObjectNameInvalid, statusObjectPathInvalid, statusBadNetworkName, statusNotFound:
+		return ErrNotFound
+	}
+	return ErrServer
+}
+
 func smbError(err error) error {
 	var r *smb2.ResponseError
 	if errors.As(err, &r) {
-		switch r.Code {
-		case statusAccessDenied, statusNoSuchUser, statusWrongPassword, statusLogonFailure,
-			statusAccountRestriction, statusPasswordExpired, statusAccountDisabled,
-			statusLogonTypeNotGrant, statusAccountLockedOut:
-			return ErrAuth
-		case statusNoSuchFile, statusObjectNameNotFound, statusObjectPathNotFound,
-			statusObjectNameInvalid, statusObjectPathInvalid, statusBadNetworkName, statusNotFound:
-			return ErrNotFound
-		}
+		return ntStatusError(r.Code)
+	}
+	var s1 *smb1Status
+	if errors.As(err, &s1) {
+		return ntStatusError(s1.Code)
+	}
+	if errors.Is(err, errSMB1Format) {
 		return ErrServer
 	}
 	var t *smb2.TransportError
@@ -85,7 +97,15 @@ func umount(fs *smb2.Share) {
 	cancel()
 }
 
-func dialSMB(ctx context.Context, srv Server) (*smbSession, error) {
+// smbClient is a signed-in connection to an SMB server.
+type smbClient interface {
+	list(ctx context.Context, p string) ([]Entry, error)
+	fetch(ctx context.Context, p, dir string, max int64, progress Progress) (Info, error)
+	close()
+}
+
+// dialSMB signs in to a server with SMB2 or SMB3, or with SMB1 if that is all it speaks.
+func dialSMB(ctx context.Context, srv Server) (smbClient, error) {
 	host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(srv.Host), "["), "]")
 	if host == "" || strings.ContainsAny(host, `/\ `) {
 		return nil, ErrInvalid
@@ -97,7 +117,19 @@ func dialSMB(ctx context.Context, srv Server) (*smbSession, error) {
 	if port < 1 || port > 65535 {
 		return nil, ErrInvalid
 	}
-	conn, err := netDialer{}.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	// Ask which SMB versions the server speaks before the SMB2 client talks to it: an
+	// SMB1-only server's replies are not SMB2 packets, and that client cannot parse them.
+	if smb1, err := probeSMB(ctx, address); err != nil {
+		return nil, err
+	} else if smb1 {
+		c, err := dialSMB1(ctx, srv, address, host)
+		if err != nil {
+			return nil, err // Not a nil *smb1Conn in a non-nil interface.
+		}
+		return c, nil
+	}
+	conn, err := netDialer{}.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +137,7 @@ func dialSMB(ctx context.Context, srv Server) (*smbSession, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(HeaderTimeout))
 	dialer := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: srv.User, Password: srv.Password, Domain: srv.Domain}}
-	session, err := dialer.DialContext(ctx, conn)
+	session, err := guardedDial(ctx, dialer, conn)
 	if err != nil {
 		stop()
 		_ = conn.Close()
@@ -233,4 +265,57 @@ func finishSMB(parent context.Context, w *watchdog, err error) error {
 		return mapped
 	}
 	return finish(parent, w, err)
+}
+
+// guardedDial runs the SMB2 handshake and turns a panic of the client on a reply it
+// cannot parse into an error.
+func guardedDial(ctx context.Context, d *smb2.Dialer, conn net.Conn) (session *smb2.Session, err error) {
+	defer func() {
+		if recover() != nil {
+			session, err = nil, ErrServer
+		}
+	}()
+	return d.DialContext(ctx, conn)
+}
+
+// smbProbe is the multi-protocol SMB1 NEGOTIATE that every SMB server accepts (MS-SMB2
+// 3.3.5.3.1): a server that speaks SMB2 answers with an SMB2 packet, an SMB1-only server
+// answers in SMB1 choosing "NT LM 0.12".
+var smbProbe = func() []byte {
+	dialects := []string{"NT LM 0.12", "SMB 2.002", "SMB 2.???"}
+	var body []byte
+	for _, d := range dialects {
+		body = append(body, 0x02)
+		body = append(body, d...)
+		body = append(body, 0)
+	}
+	header := []byte{0xFF, 'S', 'M', 'B', 0x72, 0, 0, 0, 0, 0x18, 0x01, 0xC8}
+	header = append(header, make([]byte, 20)...) // PID high, signature, reserved, TID, PID, UID, MID.
+	packet := append(header, 0)                  // WordCount
+	packet = append(packet, byte(len(body)), byte(len(body)>>8))
+	packet = append(packet, body...)
+	frame := []byte{0, byte(len(packet) >> 16), byte(len(packet) >> 8), byte(len(packet))}
+	return append(frame, packet...)
+}()
+
+// probeSMB reports whether the server answers the probe in SMB1, so speaks nothing
+// newer. Only a failure to connect is an error: on any other answer, or none, the SMB2
+// client tries as before.
+func probeSMB(ctx context.Context, address string) (bool, error) {
+	conn, err := netDialer{}.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	_ = conn.SetDeadline(time.Now().Add(HeaderTimeout))
+	if _, err := conn.Write(smbProbe); err != nil {
+		return false, nil
+	}
+	reply := make([]byte, 8) // The frame length and the protocol of the reply.
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		return false, nil
+	}
+	return reply[0] == 0 && string(reply[4:8]) == "\xffSMB", nil
 }

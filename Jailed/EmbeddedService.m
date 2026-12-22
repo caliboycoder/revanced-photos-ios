@@ -72,7 +72,7 @@ static NSDictionary *GSCall(NSDictionary *request, const char *role) {
                  @"no_space", @"queue_full", @"invalid_request", @"storage_error", @"permission",
                  @"operation_failed", @"auth_failed", @"not_found", @"unreachable", @"timeout",
                  @"not_media", @"unsupported_link", @"cancelled", @"server_error",
-                 @"untrusted_certificate"
+                 @"untrusted_certificate", @"connection_refused", @"no_share_list"
              ])
             if ([kind isEqual:known])
                 GSLastCoreError = known;

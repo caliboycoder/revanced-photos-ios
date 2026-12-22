@@ -16,9 +16,13 @@ import (
 //
 //	IMG_0001.JPG, notes.txt, 2023/big.mp4 (20 MB), 2023/Trip/été 1.MOV
 //
-// GS_TEST_SMB="host:port|user|password|share" (for example impacket smbserver.py -smb2support)
+// GS_TEST_SMB="host:port|user|password|share" (for example impacket smbserver.py -smb2support,
+// or without -smb2support for SMB1; impacket's SMB1 sign-in accepts any password, so set
+// GS_TEST_SMB_ANY_PASSWORD=1 then)
 // GS_TEST_WEBDAV="url|user|password" (for example wsgidav with Basic and Digest)
 // GS_TEST_SHARE_DIR is the served folder, to compare bytes.
+// GS_TEST_SMB_REFUSES="host" is an SMB server (for example an AirPort Time Capsule) that
+// must refuse a made-up password with auth_failed.
 func realServers(t *testing.T) map[string]struct {
 	server Server
 	root   string
@@ -47,6 +51,19 @@ func realServers(t *testing.T) map[string]struct {
 		t.Skip("no real servers configured")
 	}
 	return out
+}
+
+func TestRealServerRefuses(t *testing.T) {
+	host := os.Getenv("GS_TEST_SMB_REFUSES")
+	if host == "" {
+		t.Skip("no server configured")
+	}
+	s := Server{Kind: "smb", Host: host, User: "gunshot-test", Password: "not-the-password"}
+	for _, p := range []string{"/", "/Data"} {
+		if _, err := List(context.Background(), s, p); !errors.Is(err, ErrAuth) {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
 }
 
 func TestRealServers(t *testing.T) {
@@ -117,7 +134,7 @@ func TestRealServers(t *testing.T) {
 			}
 			bad := s
 			bad.Password = "wrong"
-			if _, err := List(ctx, bad, root); !errors.Is(err, ErrAuth) {
+			if _, err := List(ctx, bad, root); !errors.Is(err, ErrAuth) && !(kind == "smb" && os.Getenv("GS_TEST_SMB_ANY_PASSWORD") == "1") {
 				t.Fatalf("wrong password: %v", err)
 			}
 			cancelled, cancel := context.WithCancel(ctx)
