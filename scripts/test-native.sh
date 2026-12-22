@@ -125,9 +125,11 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
     done
   fi
   # Bulk photo import
-  clang -fobjc-arc -framework Foundation -Itests/native-shims Media/GSBatchImport.m tests/batch_import.m -o .build/batch-import-test
+  clang -fobjc-arc -framework Foundation -Itests/native-shims -framework UniformTypeIdentifiers Media/GSBatchImport.m Media/GSFileItems.m tests/batch_import.m -o .build/batch-import-test
   .build/batch-import-test
-  clang -fobjc-arc -framework Foundation -framework UniformTypeIdentifiers -Itests/native-shims Media/GSBatchImport.m Media/GSExporter.m tests/exporter_batch.m -o .build/exporter-batch-test
+  clang -fobjc-arc -framework Foundation -framework UniformTypeIdentifiers -Itests/native-shims Media/GSFileItems.m tests/file_items.m -o .build/file-items-test
+  .build/file-items-test
+  clang -fobjc-arc -framework Foundation -framework UniformTypeIdentifiers -Itests/native-shims Media/GSBatchImport.m Media/GSFileItems.m Media/GSExporter.m tests/exporter_batch.m -o .build/exporter-batch-test
   .build/exporter-batch-test
   # Upload queue time estimate
   clang -fobjc-arc -Wall -Werror -IShared -framework Foundation Media/GSQueueEstimate.m tests/queue_estimate.m -o .build/queue-estimate-test

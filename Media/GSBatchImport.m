@@ -1,4 +1,5 @@
 #import "GSBatchImport.h"
+#include <math.h>
 #import "GSExporter.h"
 #import "../Native/GSNativeAccount.h"
 #import "../Shared/IPCProtocol.h"
@@ -61,12 +62,33 @@ static NSString *GSCheckBatchAccount(GSImportBatch *batch) {
 BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                         GSBatchItemProvider provider, NSString *account, NSString *identity,
                         GSBatchProgress progress, GSBatchProgress completion) {
+    return GSStartBatchImportWithOptions(count, source, assets, provider, account, identity, nil,
+                                         progress, completion);
+}
+// One item's iCloud download, reported while PhotoKit downloads it. Guarded by
+// @synchronized(GSImportBatch.class): a late callback after the export returned must not
+// overwrite newer batch state.
+@interface GSDownloadTicket : NSObject
+@property (nonatomic) BOOL active;
+@property (nonatomic) BOOL seen;
+@property (nonatomic) NSTimeInterval reported;
+@end
+@implementation GSDownloadTicket
+@end
+// Items whose iCloud download failed are tried once more after the rest of the batch,
+// a few seconds later, instead of failing at once.
+NSTimeInterval GSICloudRetryDelay = 5;
+BOOL GSStartBatchImportWithOptions(NSUInteger count, NSString *source, BOOL assets,
+                                   GSBatchItemProvider provider, NSString *account,
+                                   NSString *identity, NSDictionary *importOptions,
+                                   GSBatchProgress progress, GSBatchProgress completion) {
     NSCAssert(NSThread.isMainThread, @"Start import on main");
     if (!count || !provider || !account.length)
         return NO;
     GSImportBatch *batch = [GSImportBatch new];
     batch.account = [account copy];
     batch.identity = [identity copy];
+    BOOL reupload = [importOptions[@"reupload"] boolValue];
     source =
         source && [@[ @"picker", @"album", @"share" ] containsObject:source] ? source : @"share";
     NSMutableDictionary *state = [@{
@@ -112,134 +134,229 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                 GSRequest(hold, nil);
             });
             dispatch_resume(lease);
-            NSUInteger processed = 0, queued = 0, failed = 0;
+            __block NSUInteger processed = 0, queued = 0, failed = 0, downloaded = 0;
             NSMutableDictionary *failures = [NSMutableDictionary dictionary];
-            NSTimeInterval lastUpdate = 0;
-            for (NSUInteger index = 0; index < count && !reason; index++) {
-                @autoreleasepool {
-                    reason = GSCheckBatchAccount(batch);
-                    if (reason)
-                        break;
-                    if (GSBacklogFull()) {
-                        state[@"stage"] = @"waiting_for_uploads";
-                        state[@"waiting"] = @YES;
-                        GSRecordBatch(state);
-                        if (progress) {
-                            NSDictionary *snapshot = [state copy];
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                progress(snapshot);
-                            });
-                        }
-                        while (!batch.stopReason && GSBacklogFull())
-                            [NSThread sleepForTimeInterval:GSBacklogPoll];
-                        [state removeObjectForKey:@"waiting"];
-                        reason = GSCheckBatchAccount(batch);
-                        if (reason)
-                            break;
+            __block NSTimeInterval lastUpdate = 0;
+            void (^adjust)(NSString *, NSInteger) = ^(NSString *code, NSInteger delta) {
+                NSInteger value = [failures[code] integerValue] + delta;
+                if (value > 0)
+                    failures[code] = @(value);
+                else
+                    [failures removeObjectForKey:code];
+            };
+            // A first attempt counts the item; a retry of an item already counted as an
+            // iCloud failure only moves it to its final outcome.
+            void (^settleFailed)(NSString *, BOOL) = ^(NSString *code, BOOL again) {
+                if (again) {
+                    if (![code isEqual:@"icloud_download"]) {
+                        adjust(@"icloud_download", -1);
+                        adjust(code, 1);
                     }
-                    state[@"stage"] = @"exporting";
+                    return;
+                }
+                processed++;
+                failed++;
+                adjust(code, 1);
+            };
+            void (^settleQueued)(BOOL) = ^(BOOL again) {
+                if (again) {
+                    failed--;
+                    adjust(@"icloud_download", -1);
+                } else
+                    processed++;
+                queued++;
+            };
+            void (^publish)(BOOL) = ^(BOOL force) {
+                state[@"processed"] = @(processed);
+                state[@"queued"] = @(queued);
+                state[@"failed"] = @(failed);
+                state[@"remaining"] = @(count - processed);
+                state[@"failureCodes"] = [failures copy];
+                if (downloaded)
+                    state[@"downloaded"] = @(downloaded);
+                GSRecordBatch(state);
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (progress && (force || now - lastUpdate >= 0.25)) {
+                    lastUpdate = now;
+                    NSDictionary *snapshot = [state copy];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        progress(snapshot);
+                    });
+                }
+            };
+            NSMutableArray<NSNumber *> *retry = [NSMutableArray array];
+            // Prepares and queues one item. Returns a reason to stop the batch, or nil.
+            NSString * (^runItem)(NSUInteger, BOOL) = ^NSString *(NSUInteger index, BOOL again) {
+                NSString *stop = GSCheckBatchAccount(batch);
+                if (stop)
+                    return stop;
+                if (GSBacklogFull()) {
+                    state[@"stage"] = @"waiting_for_uploads";
+                    state[@"waiting"] = @YES;
                     GSRecordBatch(state);
-                    id item = provider(index);
-                    NSError *error = nil;
-                    if (!item) {
-                        processed++;
-                        failed++;
-                        failures[@"inaccessible"] =
-                            @([failures[@"inaccessible"] unsignedIntegerValue] + 1);
-                    } else {
-                        NSURL *directory = [NSURL
-                            fileURLWithPath:[NSTemporaryDirectory()
-                                                stringByAppendingPathComponent:NSUUID.UUID
-                                                                                   .UUIDString]
-                                isDirectory:YES];
-                        BOOL created = [NSFileManager.defaultManager
-                                   createDirectoryAtURL:directory
-                            withIntermediateDirectories:YES
-                                             attributes:@{
-                                                 NSFilePosixPermissions : @0700
-                                             }
-                                                  error:&error];
-                        NSArray *files = nil;
-                        NSDate *date = nil;
-                        BOOL scoped = NO;
-                        if (!created)
-                            reason = @"local_storage";
-                        else if (assets) {
-                            PHAsset *asset = item;
-                            date = asset.creationDate;
-                            files = GSExportAsset(asset, directory, &error);
-                        } else {
-                            NSURL *url = item;
-                            scoped = [url startAccessingSecurityScopedResource];
-                            NSDictionary *attr =
-                                [NSFileManager.defaultManager attributesOfItemAtPath:url.path
-                                                                               error:&error];
-                            if (attr) {
-                                files = @[ url ];
-                                date = attr[NSFileModificationDate];
-                            }
-                        }
-                        if (!reason)
-                            reason = GSCheckBatchAccount(
-                                batch); // Cloud export may outlive sign-in or cancellation.
-                        if (!reason && !files) {
-                            if ([error.domain isEqual:NSCocoaErrorDomain] &&
-                                error.code == NSFileWriteOutOfSpaceError)
-                                reason = @"local_storage";
-                            else {
-                                processed++;
-                                failed++;
-                                failures[@"export_failed"] =
-                                    @([failures[@"export_failed"] unsignedIntegerValue] + 1);
-                            }
-                        }
-                        if (!reason && files) {
-                            state[@"stage"] = @"queueing";
-                            GSRecordBatch(state);
-                            NSString *job = GSImportFilesForAsset(
-                                files, batch.account, quality, date,
-                                assets ? [item localIdentifier] : nil, &error);
-                            NSString *refused = error.userInfo[@"GSCoreError"];
-                            if (job) {
-                                processed++;
-                                queued++;
-                            } else if ([refused isEqual:@"empty_file"] ||
-                                       [refused isEqual:@"invalid_request"]) {
-                                // This item alone cannot be queued (an empty file, or one
-                                // the queue refuses): count it and continue with the rest.
-                                processed++;
-                                failed++;
-                                failures[refused] = @([failures[refused] unsignedIntegerValue] + 1);
-                            } else {
-                                // Record why (step and the core's reason word; no names).
-                                NSString *why = error.userInfo[@"GSCoreError"];
-                                if ([error.domain isEqual:GSImportErrorDomain])
-                                    state[@"rejectStep"] = @(error.code);
-                                if ([why isKindOfClass:NSString.class])
-                                    state[@"rejectReason"] = why;
-                                reason = [why isEqual:@"no_space"] ? @"local_storage"
-                                                                   : @"queue_rejected";
-                            }
-                        }
-                        if (scoped)
-                            [item stopAccessingSecurityScopedResource];
-                        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-                    }
-                    state[@"processed"] = @(processed);
-                    state[@"queued"] = @(queued);
-                    state[@"failed"] = @(failed);
-                    state[@"remaining"] = @(count - processed);
-                    state[@"failureCodes"] = [failures copy];
-                    GSRecordBatch(state);
-                    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-                    if (progress && now - lastUpdate >= 0.25) {
-                        lastUpdate = now;
+                    if (progress) {
                         NSDictionary *snapshot = [state copy];
                         dispatch_async(dispatch_get_main_queue(), ^{
                             progress(snapshot);
                         });
                     }
+                    while (!batch.stopReason && GSBacklogFull())
+                        [NSThread sleepForTimeInterval:GSBacklogPoll];
+                    [state removeObjectForKey:@"waiting"];
+                    stop = GSCheckBatchAccount(batch);
+                    if (stop)
+                        return stop;
                 }
+                state[@"stage"] = again ? @"retrying_icloud" : @"exporting";
+                GSRecordBatch(state);
+                id item = provider(index);
+                NSError *error = nil;
+                if (!item) {
+                    settleFailed(@"inaccessible", again);
+                    return nil;
+                }
+                NSURL *directory = [NSURL
+                    fileURLWithPath:[NSTemporaryDirectory()
+                                        stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
+                        isDirectory:YES];
+                if (![NSFileManager.defaultManager createDirectoryAtURL:directory
+                                            withIntermediateDirectories:YES
+                                                             attributes:@{
+                                                                 NSFilePosixPermissions : @0700
+                                                             }
+                                                                  error:&error])
+                    return @"local_storage";
+                NSArray *files = nil;
+                NSDate *date = nil;
+                NSMutableArray<NSURL *> *scoped = [NSMutableArray array];
+                if (assets) {
+                    PHAsset *asset = item;
+                    date = asset.creationDate;
+                    GSDownloadTicket *ticket = [GSDownloadTicket new];
+                    ticket.active = YES;
+                    files = GSExportAssetWithProgress(
+                        asset, directory,
+                        ^(double fraction) {
+                            NSDictionary *snapshot = nil;
+                            @synchronized(GSImportBatch.class) {
+                                if (!ticket.active || GSCurrentBatch != batch)
+                                    return;
+                                ticket.seen = YES;
+                                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                                if (now - ticket.reported < 0.5 && fraction < 1)
+                                    return;
+                                ticket.reported = now;
+                                NSMutableDictionary *s = [GSLastBatch mutableCopy];
+                                s[@"stage"] = again ? @"retrying_icloud" : @"downloading";
+                                s[@"download"] = @(fmin(1, fmax(0, fraction)));
+                                GSLastBatch = [s copy];
+                                snapshot = GSLastBatch;
+                            }
+                            if (progress && snapshot)
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    progress(snapshot);
+                                });
+                        },
+                        &error);
+                    BOOL fetched;
+                    @synchronized(GSImportBatch.class) {
+                        ticket.active = NO;
+                        fetched = ticket.seen;
+                    }
+                    if (files && fetched)
+                        downloaded++;
+                } else {
+                    // A file, or a still and its Live Photo video (GSFileItem).
+                    GSFileItem *group = [item isKindOfClass:GSFileItem.class] ? item : nil;
+                    NSArray<NSURL *> *urls =
+                        group ? group.files : ([item isKindOfClass:NSURL.class] ? @[ item ] : @[]);
+                    NSDictionary *first = nil;
+                    for (NSURL *url in urls) {
+                        if (![url isKindOfClass:NSURL.class])
+                            continue;
+                        if ([url startAccessingSecurityScopedResource])
+                            [scoped addObject:url];
+                        NSDictionary *attr =
+                            [NSFileManager.defaultManager attributesOfItemAtPath:url.path
+                                                                           error:&error];
+                        if (!attr) {
+                            first = nil;
+                            break;
+                        }
+                        if (!first)
+                            first = attr;
+                    }
+                    if (first && urls.count >= 1 && urls.count <= 2) {
+                        files = urls;
+                        date = group.date ?: first[NSFileModificationDate];
+                    }
+                }
+                stop = GSCheckBatchAccount(batch); // Cloud export may outlive sign-in.
+                if (!stop && !files) {
+                    if ([error.domain isEqual:NSCocoaErrorDomain] &&
+                        error.code == NSFileWriteOutOfSpaceError)
+                        stop = @"local_storage";
+                    else if (assets && GSExportErrorNeedsICloud(error)) {
+                        if (!again)
+                            [retry addObject:@(index)];
+                        settleFailed(@"icloud_download", again);
+                    } else
+                        settleFailed(@"export_failed", again);
+                }
+                if (!stop && files) {
+                    state[@"stage"] = @"queueing";
+                    GSRecordBatch(state);
+                    NSString *assetID = assets ? [item localIdentifier] : nil;
+                    NSString *job = reupload ? GSImportFilesWithOptions(
+                                                   files, batch.account, quality, date, assetID,
+                                                   @{@"reupload" : @YES}, &error)
+                                             : GSImportFilesForAsset(files, batch.account, quality,
+                                                                     date, assetID, &error);
+                    NSString *refused = error.userInfo[@"GSCoreError"];
+                    if (job)
+                        settleQueued(again);
+                    else if ([refused isEqual:@"empty_file"] ||
+                             [refused isEqual:@"invalid_request"])
+                        // This item alone cannot be queued (an empty file, or one the
+                        // queue refuses): count it and continue with the rest.
+                        settleFailed(refused, again);
+                    else {
+                        // Record why (step and the core's reason word; no names).
+                        if ([error.domain isEqual:GSImportErrorDomain])
+                            state[@"rejectStep"] = @(error.code);
+                        if ([refused isKindOfClass:NSString.class])
+                            state[@"rejectReason"] = refused;
+                        stop = [refused isEqual:@"no_space"] ? @"local_storage" : @"queue_rejected";
+                    }
+                }
+                for (NSURL *url in scoped)
+                    [url stopAccessingSecurityScopedResource];
+                [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+                return stop;
+            };
+            for (NSUInteger index = 0; index < count && !reason; index++) {
+                @autoreleasepool {
+                    reason = runItem(index, NO);
+                    publish(NO);
+                }
+            }
+            if (!reason && retry.count) {
+                state[@"retrying"] = @(retry.count);
+                state[@"stage"] = @"retrying_icloud";
+                publish(YES);
+                NSDate *resume = [NSDate dateWithTimeIntervalSinceNow:GSICloudRetryDelay];
+                while (!batch.stopReason && resume.timeIntervalSinceNow > 0)
+                    [NSThread sleepForTimeInterval:MIN(0.25, GSICloudRetryDelay)];
+                for (NSNumber *index in retry) {
+                    @autoreleasepool {
+                        reason = runItem(index.unsignedIntegerValue, YES);
+                        state[@"retrying"] = @([state[@"retrying"] unsignedIntegerValue] - 1);
+                        publish(NO);
+                        if (reason)
+                            break;
+                    }
+                }
+                [state removeObjectForKey:@"retrying"];
             }
             dispatch_sync(leaseQueue, ^{
                 dispatch_source_cancel(lease);
@@ -252,6 +369,7 @@ BOOL GSStartBatchImport(NSUInteger count, NSString *source, BOOL assets,
                     },
                     nil);
             });
+            publish(YES);
             state[@"active"] = @NO;
             state[@"stage"] = reason ? @"stopped" : @"finished";
             if (reason)

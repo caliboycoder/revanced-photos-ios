@@ -67,6 +67,8 @@ type Job struct {
 	StartedMs   int64 `json:"startedMs,omitempty"`
 	DurationMs  int64 `json:"durationMs,omitempty"`
 	Interrupted int   `json:"interrupted,omitempty"`
+	// Reupload: imported to replace an upload Google Photos no longer has.
+	Reupload bool `json:"reupload,omitempty"`
 }
 type State struct {
 	AlbumConfigs       map[string]*AlbumConfig `json:"albumConfigs,omitempty"`
@@ -98,6 +100,11 @@ type Request struct {
 	Hash      string         `json:"hash,omitempty"`
 	WiFi      bool           `json:"wifi,omitempty"`
 	Charging  bool           `json:"charging,omitempty"`
+	// Paths are two files for "live_pair" (embedded core only).
+	Paths []string `json:"paths,omitempty"`
+	// Reupload: a new import of media Pixel already uploaded, for an item Google
+	// Photos no longer has. Completed duplicates do not absorb it.
+	Reupload bool `json:"reupload,omitempty"`
 }
 type Progress struct {
 	State           string

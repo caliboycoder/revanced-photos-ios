@@ -14,6 +14,16 @@ static BOOL ResourceDiffers; // The stored photo is not PhotoKit's current rende
 static atomic_int RenderRequests;
 static NSArray *FixtureResources;
 static BOOL RejectAppend;
+// iCloud download behaviour of writeData (asynchronous, like PhotoKit).
+typedef NS_ENUM(NSInteger, DownloadMode) {
+    DownloadNone,      // Local file: written at once.
+    DownloadStall,     // Progress 20 %, then nothing.
+    DownloadSlow,      // Progress keeps rising for longer than the stall limit, then done.
+    DownloadLocalSlow, // No progress (local), takes longer than the stall limit, then done.
+    DownloadFails,     // Progress 40 %, then a PhotoKit error.
+};
+static DownloadMode Download;
+extern NSTimeInterval GSExportTimeoutSeconds, GSExportStallSeconds, GSExportWaitStep;
 static BOOL AlbumBatchHeld;
 static BOOL RunningBatch;
 static NSMutableArray<NSMutableData *> *Received;
@@ -107,6 +117,31 @@ static NSData *OriginalBytes(BOOL movie) {
     assert(active == 1);
     [NSThread sleepForTimeInterval:0.001];
     atomic_fetch_sub(&ActiveExports, 1);
+    if (Download != DownloadNone) {
+        DownloadMode mode = Download;
+        void (^handler)(double) = options.progressHandler;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            if (mode == DownloadStall) {
+                handler(0.2);
+                return; // Never completes.
+            }
+            if (mode == DownloadFails) {
+                handler(0.4);
+                completion([NSError errorWithDomain:@"private-resource-error"
+                                               code:81
+                                           userInfo:nil]);
+                return;
+            }
+            for (int step = 1; step <= 8; step++) {
+                [NSThread sleepForTimeInterval:0.1];
+                if (mode == DownloadSlow)
+                    handler(step / 8.0);
+            }
+            [OriginalBytes(NO) writeToURL:url atomically:NO];
+            completion(nil);
+        });
+        return;
+    }
     if (resource.unreadable) {
         completion([NSError errorWithDomain:@"private-resource-error" code:99 userInfo:nil]);
         return;
@@ -338,6 +373,91 @@ int main(void) {
         });
         assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
                0);
+        // iCloud downloads: a stalled download gives up early and is marked for retry; a
+        // slow but moving download and a slow local copy are not cut off.
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            GSExportStallSeconds = 0.3;
+            GSExportWaitStep = 0.02;
+            FixtureResources =
+                @[ Resource(PHAssetResourceTypeVideo, @"cloud.MOV", @"com.apple.quicktime-movie") ];
+            NSString *root =
+                [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+            __block NSUInteger round = 0;
+            NSURL * (^fresh)(void) = ^NSURL * {
+                NSURL *d = [NSURL
+                    fileURLWithPath:[root stringByAppendingPathComponent:
+                                              [NSString stringWithFormat:@"%lu",
+                                                                         (unsigned long)round++]]];
+                assert([NSFileManager.defaultManager createDirectoryAtURL:d
+                                              withIntermediateDirectories:YES
+                                                               attributes:nil
+                                                                    error:nil]);
+                return d;
+            };
+            PHAsset *asset = [PHAsset new];
+            asset.mediaType = PHAssetMediaTypeVideo; // No rendered image for this check.
+            NSError *error = nil;
+            Download = DownloadStall;
+            NSDate *start = NSDate.date;
+            assert(!GSExportAsset(asset, fresh(), &error));
+            assert([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorTimedOut &&
+                   GSExportErrorNeedsICloud(error) && -start.timeIntervalSinceNow < 3);
+            Download = DownloadSlow;
+            NSMutableArray<NSNumber *> *seen = [NSMutableArray array];
+            NSArray *files = GSExportAssetWithProgress(
+                asset, fresh(),
+                ^(double fraction) {
+                    @synchronized(seen) {
+                        [seen addObject:@(fraction)];
+                    }
+                },
+                &error);
+            assert(files.count == 1);
+            @synchronized(seen) {
+                assert(seen.count == 8 && [seen.lastObject doubleValue] == 1);
+                for (NSUInteger i = 1; i < seen.count; i++)
+                    assert([seen[i] doubleValue] > [seen[i - 1] doubleValue]);
+            }
+            Download = DownloadLocalSlow;
+            error = nil;
+            assert(GSExportAsset(asset, fresh(), &error).count == 1 && !error);
+            Download = DownloadFails;
+            assert(!GSExportAsset(asset, fresh(), &error));
+            assert([error.domain isEqual:@"private-resource-error"] && error.code == 81 &&
+                   GSExportErrorNeedsICloud(error));
+            // Without a download the same error is not an iCloud problem; network errors
+            // and PhotoKit network codes are.
+            assert(!GSExportErrorNeedsICloud([NSError errorWithDomain:@"private-resource-error"
+                                                                 code:81
+                                                             userInfo:nil]));
+            assert(GSExportErrorNeedsICloud([NSError errorWithDomain:@"PHPhotosErrorDomain"
+                                                                code:3169
+                                                            userInfo:nil]));
+            assert(GSExportErrorNeedsICloud([NSError
+                errorWithDomain:@"x"
+                           code:1
+                       userInfo:@{
+                           NSUnderlyingErrorKey : [NSError errorWithDomain:NSURLErrorDomain
+                                                                      code:-1009
+                                                                  userInfo:nil]
+                       }]));
+            assert(!GSExportErrorNeedsICloud(nil));
+            // The overall limit still applies when no progress arrives at all (iCloud never
+            // started, for example offline); that is worth one retry too.
+            GSExportTimeoutSeconds = 0.3;
+            Download = DownloadLocalSlow;
+            assert(!GSExportAsset(asset, fresh(), &error));
+            assert(error.code == NSURLErrorTimedOut && GSExportErrorNeedsICloud(error));
+            GSExportTimeoutSeconds = 15 * 60;
+            GSExportStallSeconds = 3 * 60;
+            GSExportWaitStep = 5;
+            Download = DownloadNone;
+            FixtureResources = nil;
+            [NSThread sleepForTimeInterval:1]; // Let the abandoned fixture writes finish.
+            [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+        });
+        assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) ==
+               0);
         // An empty (0 KB) file is never sent to the queue: alone it refuses the item as
         // empty_file before begin; next to a real file it is left out.
         dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -371,7 +491,8 @@ int main(void) {
         assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
                0);
         assert(atomic_load(&RenderRequests) > 0);
-        NSLog(@"PASS rendered image for ProRAW and edited photos; 60 HEIC/HEIF originals, Live "
+        NSLog(@"PASS iCloud stall, slow download, slow copy and download errors; rendered image "
+              @"for ProRAW and edited photos; 60 HEIC/HEIF originals, Live "
               @"Photo resources, exact IPC bytes/timestamp, "
               @"unreadable original isolation and bounded concurrent native exports");
     }

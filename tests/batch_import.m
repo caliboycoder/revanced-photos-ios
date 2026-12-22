@@ -1,5 +1,6 @@
 #import "../Media/GSBatchImport.h"
 #import "../Media/GSExporter.h"
+#import "../Media/GSBatchImport.h"
 #include <assert.h>
 
 static NSString *Identity = @"identity-A", *Account = @"a@example.com";
@@ -9,6 +10,13 @@ static NSString *LastDirectory;
 // Backlog: report a full queue for this many requests, then an empty one.
 static NSUInteger FullBacklogReplies, BacklogRequests;
 static BOOL AlbumBatchHeld;
+// iCloud: identifier -> how many more exports fail as a stalled download.
+static NSMutableDictionary<NSString *, NSNumber *> *ICloudFailures;
+static BOOL LastReupload;
+static NSArray *LastFiles;
+static NSDate *LastDate;
+static NSTimeInterval ExpectedDate = 123;
+extern NSTimeInterval GSICloudRetryDelay;
 @interface PHFetchResult ()
 @property (nonatomic, strong) NSArray *items;
 @end
@@ -80,9 +88,26 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     assert(NO);
     return nil;
 }
-NSArray *GSExportAsset(PHAsset *asset, NSURL *directory, NSError **error) {
+BOOL GSExportErrorNeedsICloud(NSError *error) {
+    return [error.domain isEqual:NSURLErrorDomain];
+}
+NSArray *GSExportAssetWithProgress(PHAsset *asset, NSURL *directory, void (^progress)(double),
+                                   NSError **error) {
     assert(!NSThread.isMainThread);
     Exports++;
+    if ([asset.localIdentifier isEqual:@"dl"] || ICloudFailures[asset.localIdentifier]) {
+        assert(progress);
+        progress(0.5); // Downloading from iCloud.
+    }
+    NSInteger left = [ICloudFailures[asset.localIdentifier] integerValue];
+    if (left > 0) {
+        ICloudFailures[asset.localIdentifier] = @(left - 1);
+        if (error)
+            *error = [NSError errorWithDomain:NSURLErrorDomain
+                                         code:NSURLErrorTimedOut
+                                     userInfo:nil];
+        return nil;
+    }
     LastDirectory = directory.path;
     NSURL *photo = [directory URLByAppendingPathComponent:@"original.heic"];
     [@"original" writeToURL:photo atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -131,7 +156,9 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
     }
     assert(!NSThread.isMainThread && [account isEqual:@"a@example.com"] &&
            [quality isEqual:@"original"]);
-    assert(date.timeIntervalSince1970 == 123);
+    assert(date.timeIntervalSince1970 == ExpectedDate);
+    LastFiles = [files copy];
+    LastDate = date;
     if (FailQueue)
         return nil;
     Queued++;
@@ -141,7 +168,54 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
 }
 NSString *GSImportFilesForAsset(NSArray *files, NSString *account, NSString *quality, NSDate *date,
                                 NSString *asset, NSError **error) {
+    LastReupload = NO;
     return GSImportFiles(files, account, quality, date, error);
+}
+NSString *GSImportFilesWithOptions(NSArray *files, NSString *account, NSString *quality,
+                                   NSDate *date, NSString *asset, NSDictionary *options,
+                                   NSError **error) {
+    assert([options[@"reupload"] boolValue]);
+    NSString *job = GSImportFiles(files, account, quality, date, error);
+    LastReupload = YES;
+    return job;
+}
+static NSMutableArray<NSDictionary *> *Snapshots;
+static NSDictionary *RunWith(NSArray *ids, NSDictionary *options) {
+    __block NSDictionary *done = nil;
+    BOOL started = GSStartBatchImportWithOptions(
+        ids.count, @"picker", YES, GSPhotoIdentifierProvider(ids), @"a@example.com", @"identity-A",
+        options,
+        ^(NSDictionary *state) {
+            assert(NSThread.isMainThread);
+            [Snapshots addObject:state];
+        },
+        ^(NSDictionary *state) {
+            assert(NSThread.isMainThread);
+            done = state;
+        });
+    assert(started);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    assert(done && ![done[@"active"] boolValue]);
+    return done;
+}
+static NSDictionary *RunFiles(NSArray *items) {
+    __block NSDictionary *done = nil;
+    assert(GSStartBatchImport(
+        items.count, @"picker", NO,
+        ^id(NSUInteger i) {
+            return items[i];
+        },
+        @"a@example.com", @"identity-A", nil,
+        ^(NSDictionary *state) {
+            done = state;
+        }));
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    assert(done && ![done[@"active"] boolValue]);
+    return done;
 }
 static NSDictionary *Run(NSArray *ids) {
     __block NSDictionary *done = nil;
@@ -234,8 +308,84 @@ int main(void) {
         result = Run(@[ @"0" ]);
         assert(Queued == before + 3 && BacklogRequests >= 3 && -started.timeIntervalSinceNow >= 2 &&
                ![result[@"waiting"] boolValue]);
+        before = Queued;
+        // iCloud: a download that fails is tried again after the rest of the batch.
+        GSICloudRetryDelay = 0.1;
+        Snapshots = [NSMutableArray array];
+        ICloudFailures = [@{@"1" : @1} mutableCopy];
+        NSUInteger exports = Exports;
+        result = RunWith(@[ @"0", @"1", @"2" ], nil);
+        assert(Queued == before + 3 && Exports == exports + 4);
+        assert([result[@"queued"] intValue] == 3 && [result[@"failed"] intValue] == 0 &&
+               ![result[@"failureCodes"][@"icloud_download"] intValue] &&
+               [result[@"remaining"] intValue] == 0 && [result[@"stage"] isEqual:@"finished"] &&
+               !result[@"retrying"] && [result[@"downloaded"] intValue] == 1);
+        BOOL sawDownload = NO, sawRetry = NO;
+        for (NSDictionary *snapshot in Snapshots) {
+            sawDownload |= [snapshot[@"stage"] isEqual:@"downloading"] &&
+                           [snapshot[@"download"] doubleValue] == 0.5;
+            sawRetry |= [snapshot[@"retrying"] intValue] == 1;
+        }
+        assert(sawDownload && sawRetry);
+        before = Queued;
+        // Still failing on the retry: one failed item, counted once, as an iCloud failure.
+        ICloudFailures = [@{@"1" : @2} mutableCopy];
+        result = RunWith(@[ @"0", @"1", @"2" ], nil);
+        assert(Queued == before + 2 && [result[@"queued"] intValue] == 2 &&
+               [result[@"failed"] intValue] == 1 && [result[@"processed"] intValue] == 3 &&
+               [result[@"failureCodes"][@"icloud_download"] intValue] == 1 &&
+               [result[@"failureCodes"] count] == 1 && [result[@"stage"] isEqual:@"finished"]);
+        // Other export failures are not retried.
+        ICloudFailures = nil;
+        FailExport = YES;
+        exports = Exports;
+        result = RunWith(@[ @"499", @"500" ], nil);
+        assert(Exports == exports + 2 && [result[@"failureCodes"][@"export_failed"] intValue] == 1);
+        FailExport = NO;
+        // Re-upload asks the queue not to treat a completed upload as a duplicate.
+        RunWith(@[ @"0" ], @{@"reupload" : @YES});
+        assert(LastReupload);
+        Run(@[ @"0" ]);
+        assert(!LastReupload);
+        // Files: a Live Photo pair travels as one item with its sidecar date.
+        NSString *root =
+            [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager createDirectoryAtPath:root
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        NSURL *still = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"IMG_1.HEIC"]],
+              *video = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"IMG_1.MOV"]],
+              *single = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"clip.mp4"]];
+        for (NSURL *url in @[ still, video, single ])
+            assert([@"x" writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        NSDate *stamp = [NSDate dateWithTimeIntervalSince1970:123];
+        [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate : stamp}
+                                       ofItemAtPath:single.path
+                                              error:nil];
+        GSFileItem *pair = [GSFileItem new];
+        pair.files = @[ still, video ];
+        pair.date = [NSDate dateWithTimeIntervalSince1970:456];
+        before = Queued;
+        ExpectedDate = 456;
+        result = RunFiles(@[ pair ]);
+        assert(Queued == before + 1 && [LastFiles isEqual:(@[ still, video ])] &&
+               LastDate.timeIntervalSince1970 == 456);
+        // A plain file (as before) uses its modification date.
+        ExpectedDate = 123;
+        result = RunFiles(@[ single ]);
+        assert(Queued == before + 2 && [LastFiles isEqual:@[ single ]]);
+        // A missing part fails that item only.
+        GSFileItem *broken = [GSFileItem new];
+        broken.files =
+            @[ single, [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"gone.MOV"]] ];
+        result = RunFiles(@[ broken, single ]);
+        assert(Queued == before + 3 && [result[@"failureCodes"][@"export_failed"] intValue] == 1 &&
+               [result[@"queued"] intValue] == 1);
+        [NSFileManager.defaultManager removeItemAtPath:root error:nil];
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
-              @"retry and private batch diagnostics");
+              @"retry, private batch diagnostics, iCloud download retry and progress, "
+              @"re-upload and Files items");
     }
 }

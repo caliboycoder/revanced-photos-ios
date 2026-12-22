@@ -34,6 +34,7 @@ typedef NS_ENUM(NSInteger, PHAssetResourceType) {
 @end
 @interface PHAssetResourceRequestOptions : NSObject
 @property (nonatomic) BOOL networkAccessAllowed;
+@property (nonatomic, copy) void (^progressHandler)(double progress);
 @end
 @interface PHAssetResourceManager : NSObject
 + (instancetype)defaultManager;
