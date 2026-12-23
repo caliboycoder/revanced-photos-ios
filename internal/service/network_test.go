@@ -343,6 +343,34 @@ func TestRemoteRead(t *testing.T) {
 	if string(whole) != string(content) {
 		t.Fatalf("pieces: %d bytes", len(whole))
 	}
+	// Into a file: the whole file in one read, past the reply limit.
+	dest := t.TempDir()
+	r = call(t, e, "settings", map[string]any{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": 0, "length": remote.ReadFileMax, "dest": dest})
+	var file struct {
+		File   string `json:"file"`
+		Length int64  `json:"length"`
+		Size   int64  `json:"size"`
+	}
+	if !r.OK || json.Unmarshal(r.Data, &file) != nil || file.Length != int64(len(content)) || file.Size != int64(len(content)) {
+		t.Fatalf("read into a file %+v", r)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, file.File)); err != nil || string(b) != string(content) || strings.Contains(file.File, "/") {
+		t.Fatalf("file %q: %d bytes, %v", file.File, len(b), err)
+	}
+	r = call(t, e, "settings", map[string]any{"op": "remote_read", "remote": srv, "path": "/a.jpg", "offset": 100, "length": 10, "dest": dest})
+	json.Unmarshal(r.Data, &file)
+	if b, _ := os.ReadFile(filepath.Join(dest, file.File)); !r.OK || string(b) != string(content[100:110]) {
+		t.Fatalf("range into a file %+v", r)
+	}
+	for _, bad := range []map[string]any{
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": remote.ReadFileMax + 1, "dest": dest},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 10, "dest": "relative"},
+		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 10, "dest": filepath.Join(dest, "missing")},
+	} {
+		if r := call(t, e, "settings", bad); r.OK {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
 	for _, bad := range []map[string]any{
 		{"op": "remote_read", "path": "/a.jpg", "length": 20},
 		{"op": "remote_read", "remote": srv, "path": "/a.jpg", "length": 0},

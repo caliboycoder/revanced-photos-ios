@@ -75,8 +75,22 @@ func (e *Engine) handleRemote(r Request) (any, error) {
 	case "remote_expand":
 		return e.remoteExpand(r)
 	case "remote_read":
-		// Part of a file on a server (for a thumbnail), without saving anything.
-		if r.Remote == nil || r.Offset < 0 || r.Length <= 0 || r.Length > remote.ReadMax {
+		// Part of a file on a server (for a thumbnail): into a new file in r.Dest, or
+		// (small reads) in the reply.
+		if r.Remote == nil || r.Offset < 0 || r.Length <= 0 {
+			return nil, errRequest
+		}
+		if r.Dest != "" {
+			if r.Length > remote.ReadFileMax || remote.CheckDest(r.Dest, e.root) != nil {
+				return nil, errRequest
+			}
+			name, n, size, err := remote.ReadToFile(context.Background(), *r.Remote, r.Path, r.Offset, r.Length, r.Dest)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"file": name, "length": n, "size": size}, nil
+		}
+		if r.Length > remote.ReadMax {
 			return nil, errRequest
 		}
 		data, size, err := remote.Read(context.Background(), *r.Remote, r.Path, r.Offset, r.Length)

@@ -14,9 +14,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -24,13 +27,52 @@ import (
 // core's message limit (service.MaxMessage, 60,000 bytes), or it is refused whole.
 const ReadMax = 40 << 10
 
+// ReadFileMax bounds one read into a file (ReadToFile): a whole photo for a thumbnail.
+const ReadFileMax = 16 << 20
+
 // ReadTimeout bounds one read.
 var ReadTimeout = 60 * time.Second
 
 // Read returns up to n bytes of the file at p from offset (fewer at its end, none past
 // it) and the file's size.
 func Read(ctx context.Context, s Server, p string, offset int64, n int) ([]byte, int64, error) {
-	if !validPath(p) || strings.Trim(p, "/") == "" || offset < 0 || n <= 0 || n > ReadMax {
+	if n > ReadMax {
+		return nil, 0, ErrInvalid
+	}
+	return read(ctx, s, p, offset, n)
+}
+
+// ReadToFile writes up to n bytes of the file at p from offset into a new file in dir
+// and returns its name, the bytes written and the file's size. One read on the server
+// (one open, then reads in order) instead of many small ones.
+func ReadToFile(ctx context.Context, s Server, p string, offset int64, n int, dir string) (string, int64, int64, error) {
+	if n > ReadFileMax {
+		return "", 0, 0, ErrInvalid
+	}
+	data, size, err := read(ctx, s, p, offset, n)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	f, err := os.CreateTemp(dir, ".read-*")
+	if err != nil {
+		return "", 0, 0, ErrInvalid
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		if errors.Is(err, syscall.ENOSPC) {
+			return "", 0, 0, ErrNoSpace
+		}
+		return "", 0, 0, ErrServer
+	}
+	return filepath.Base(f.Name()), int64(len(data)), size, nil
+}
+
+func read(ctx context.Context, s Server, p string, offset int64, n int) ([]byte, int64, error) {
+	if !validPath(p) || strings.Trim(p, "/") == "" || offset < 0 || n <= 0 {
 		return nil, 0, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)

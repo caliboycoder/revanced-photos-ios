@@ -19,6 +19,7 @@ import (
 	"net"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -72,6 +73,7 @@ type smb1Conn struct {
 	maxBuffer     int    // The largest request the server accepts.
 	trees         map[string]uint16
 	timeout       time.Duration // Per request.
+	vc            uint16        // This connection's virtual circuit number.
 	stop          func() bool
 }
 
@@ -200,7 +202,7 @@ func dialSMB1(ctx context.Context, srv Server, address, host string) (*smb1Conn,
 	if err != nil {
 		return nil, err
 	}
-	c := &smb1Conn{conn: conn, host: host, pid: 0xFEFF, trees: map[string]uint16{}, timeout: HeaderTimeout}
+	c := &smb1Conn{conn: conn, host: host, pid: 0xFEFF, trees: map[string]uint16{}, timeout: HeaderTimeout, vc: nextVC()}
 	// Closing the connection aborts any blocked call when the request is cancelled.
 	c.stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
 	if err := c.negotiate(); err != nil {
@@ -316,6 +318,10 @@ func (c *smb1Conn) sessionSetup(user, domain string, lm, nt []byte) (bool, error
 	words[0] = 0xFF // No AndX command.
 	binary.LittleEndian.PutUint16(words[4:], smb1ClientBuffer)
 	binary.LittleEndian.PutUint16(words[6:], 1) // MaxMpxCount: one request at a time.
+	// VcNumber: 0 is for a client's first connection; servers that see it may end the
+	// client's other connections (a running download, the thumbnails' kept ones), so
+	// each connection gets its own nonzero number (MS-CIFS 2.2.4.53.1).
+	binary.LittleEndian.PutUint16(words[8:], c.vc)
 	binary.LittleEndian.PutUint32(words[10:], c.sessionKey)
 	binary.LittleEndian.PutUint16(words[14:], uint16(len(lm)))
 	binary.LittleEndian.PutUint16(words[16:], uint16(len(nt)))
@@ -336,6 +342,13 @@ func (c *smb1Conn) sessionSetup(user, domain string, lm, nt []byte) (bool, error
 	}
 	c.uid = le16(r.raw, 28)
 	return le16(r.words, 4)&0x0001 != 0, nil
+}
+
+var vcCounter atomic.Uint32
+
+// nextVC is a virtual circuit number from 1 to 0xFFFF, a new one per connection.
+func nextVC() uint16 {
+	return uint16(vcCounter.Add(1)%0xFFFF) + 1
 }
 
 func (c *smb1Conn) logoff() {

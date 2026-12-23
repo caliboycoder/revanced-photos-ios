@@ -137,6 +137,13 @@ func TestRealServers(t *testing.T) {
 						t.Fatalf("read at %d: %d bytes of %d, %v", off, len(data), size, err)
 					}
 				}
+				// A large read into a file, as for a whole photo.
+				dir := t.TempDir()
+				name, n, size, err := ReadToFile(ctx, s, root+"/2023/big.mp4", 1000, ReadFileMax, dir)
+				got, _ := os.ReadFile(filepath.Join(dir, name))
+				if err != nil || n != ReadFileMax || size != int64(len(want)) || !bytes.Equal(got, want[1000:1000+ReadFileMax]) {
+					t.Fatalf("read into a file: %d bytes of %d, %v", n, size, err)
+				}
 			}
 			if _, err := Fetch(ctx, s, root+"/2023/big.mp4", t.TempDir(), 1<<20, nil); !errors.Is(err, ErrNoSpace) {
 				t.Fatalf("limit: %v", err)

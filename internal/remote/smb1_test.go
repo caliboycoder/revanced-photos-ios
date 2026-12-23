@@ -81,6 +81,7 @@ type fakeSMB1 struct {
 
 	mu       sync.Mutex
 	conns    []net.Conn
+	vcs      map[net.Conn][]uint16 // VcNumber of each session setup, by connection.
 	setups   int
 	v1Logins int
 	v2Logins int
@@ -274,6 +275,10 @@ func (f *fakeSMB1) serve(conn net.Conn) {
 			user, n := readString16(rest)
 			domain, _ := readString16(rest[n:])
 			f.mu.Lock()
+			if f.vcs == nil {
+				f.vcs = map[net.Conn][]uint16{}
+			}
+			f.vcs[conn] = append(f.vcs[conn], le16(words, 8))
 			f.setups++
 			ok, guest := false, false
 			switch {
@@ -479,6 +484,28 @@ func TestSMB1Server(t *testing.T) {
 	}
 	if got := f.count(&f.v1Logins); got != 1 {
 		t.Fatalf("NTLMv1 sign-ins %d", got)
+	}
+	// Each connection has its own nonzero virtual circuit, the same for both of its
+	// sign-in attempts (0 would tell the server to end the client's other connections).
+	if _, err := List(ctx, s, "/"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	seen := map[uint16]bool{}
+	for _, vcs := range f.vcs {
+		for _, vc := range vcs {
+			if vc == 0 || vc != vcs[0] {
+				t.Errorf("virtual circuits %v", vcs)
+			}
+		}
+		if seen[vcs[0]] {
+			t.Errorf("virtual circuit %d on two connections", vcs[0])
+		}
+		seen[vcs[0]] = true
+	}
+	f.mu.Unlock()
+	if len(seen) < 2 {
+		t.Fatalf("%d connections signed in", len(seen))
 	}
 	root, err := List(ctx, s, "/Photos")
 	if err != nil {

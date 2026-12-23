@@ -6,11 +6,28 @@
 
 long long GSRemoteThumbnailLastFetched;
 
-// Pieces asked from the server: aligned, and kept (the last 256, 8 MB) because ImageIO
-// and AVFoundation read small, overlapping ranges. A piece's reply (base64) must stay
-// under the core's 60,000-byte message limit (the core's remote.ReadMax is 40 KB).
-static const long long GSPiece = 32 * 1024;
-static const NSUInteger GSKeptPieces = 256;
+// Pieces asked from the server: aligned, and kept (the last 32, 8 MB) because ImageIO
+// and AVFoundation read small, overlapping ranges. The core writes each read into a
+// file (one open and reads in order on the server), so pieces can be large.
+static const long long GSPiece = 256 * 1024;
+static const NSUInteger GSKeptPieces = 32;
+// Above this, a photo is not read whole for a thumbnail (the core's ReadFileMax).
+static const long long GSFullReadLimit = 16LL * 1024 * 1024;
+
+// Where the core writes the reads: a folder of the app's own, outside the queue.
+static NSString *GSReadFolder(void) {
+    static NSString *folder;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"PixelThumbnailReads"];
+        [NSFileManager.defaultManager removeItemAtPath:folder error:nil]; // Earlier leftovers.
+        [NSFileManager.defaultManager createDirectoryAtPath:folder
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+    });
+    return folder;
+}
 
 @interface GSRemoteReader ()
 @property (nonatomic, copy) NSDictionary *server;
@@ -20,8 +37,8 @@ static const NSUInteger GSKeptPieces = 256;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSData *> *pieces;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *order;
 @property (nonatomic) BOOL failed;
+- (NSData *)readWhole;
 @end
-
 @implementation GSRemoteReader
 - (instancetype)initWithServer:(NSDictionary *)server path:(NSString *)path size:(long long)size {
     if ((self = [super init])) {
@@ -33,34 +50,38 @@ static const NSUInteger GSKeptPieces = 256;
     }
     return self;
 }
-// One piece from the server, or nil.
-- (NSData *)piece:(long long)index {
-    NSData *kept = self.pieces[@(index)];
-    if (kept)
-        return kept;
+// length bytes from offset (fewer at the end) read by the core into a file, or nil.
+- (NSData *)fetch:(long long)offset length:(long long)length {
     if (!self.cancelled && self.stop && self.stop())
         self.cancelled = YES;
-    if (self.failed || self.cancelled || (self.budget > 0 && self.fetched + GSPiece > self.budget))
+    if (self.failed || self.cancelled || length <= 0 ||
+        (self.budget > 0 && self.fetched + length > self.budget))
         return nil;
     NSData *data = nil;
     @autoreleasepool {
+        NSString *folder = GSReadFolder();
         NSDictionary *reply = GSRequest(@{
             @"op" : @"remote_read",
             @"remote" : self.server ?: @{},
             @"path" : self.path ?: @"",
-            @"offset" : @(index * GSPiece),
-            @"length" : @(GSPiece)
+            @"offset" : @(offset),
+            @"length" : @(length),
+            @"dest" : folder
         },
                                         nil);
-        NSString *encoded = reply[@"data"];
+        NSString *name = reply[@"file"];
         long long size =
             [reply[@"size"] isKindOfClass:NSNumber.class] ? [reply[@"size"] longLongValue] : -1;
-        if ([encoded isKindOfClass:NSString.class] && size >= 0)
-            data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+        if ([name isKindOfClass:NSString.class] && [name hasPrefix:@".read-"] &&
+            ![name containsString:@"/"]) {
+            NSString *file = [folder stringByAppendingPathComponent:name];
+            if (size >= 0)
+                data = [NSData dataWithContentsOfFile:file];
+            [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+        }
         if (data) {
             self.size = size; // The server's size wins over the listing's.
-            long long expected = MIN(GSPiece, MAX(0LL, size - index * GSPiece));
-            if ((long long)data.length != expected)
+            if ((long long)data.length != MIN(length, MAX(0LL, size - offset)))
                 data = nil;
         }
     }
@@ -68,7 +89,17 @@ static const NSUInteger GSKeptPieces = 256;
         self.failed = YES; // A server that failed once is not asked again for this file.
         return nil;
     }
-    self.fetched += GSPiece;
+    self.fetched += length;
+    return data;
+}
+// One piece, from the ones kept or the server, or nil.
+- (NSData *)piece:(long long)index {
+    NSData *kept = self.pieces[@(index)];
+    if (kept)
+        return kept;
+    NSData *data = [self fetch:index * GSPiece length:GSPiece];
+    if (!data)
+        return nil;
     self.pieces[@(index)] = data;
     [self.order addObject:@(index)];
     if (self.order.count > GSKeptPieces) {
@@ -76,6 +107,18 @@ static const NSUInteger GSKeptPieces = 256;
         [self.order removeObjectAtIndex:0];
     }
     return data;
+}
+// The whole file in one read (up to GSFullReadLimit), or nil.
+- (NSData *)readWhole {
+    @synchronized(self) {
+        if (self.size == 0 && ![self piece:0])
+            return nil; // Learn the size.
+        if (self.size <= GSPiece)
+            return [self readAt:0 length:(NSUInteger)self.size];
+        if (self.size > GSFullReadLimit)
+            return nil;
+        return [self fetch:0 length:self.size];
+    }
 }
 - (NSData *)readAt:(long long)offset length:(NSUInteger)length {
     @synchronized(self) {
@@ -103,8 +146,6 @@ static const NSUInteger GSKeptPieces = 256;
 
 #pragma mark - Photos
 
-// Above this, a photo is not read whole for a thumbnail.
-static const long long GSFullReadLimit = 16LL * 1024 * 1024;
 // A JPEG's Exif block (with its preview) is at most 64 KB, near the start.
 static const long long GSExifReach = 512 * 1024;
 
@@ -241,7 +282,8 @@ static CGImageRef GSPhotoThumbnail(GSRemoteReader *reader, NSString *path, CGFlo
     if (![reader readAt:0 length:1])
         return NULL;
     long long size = reader.size;
-    reader.budget = MIN(size, GSFullReadLimit) + 4 * GSPiece;
+    // The start (a piece or two, for an Exif preview), then perhaps the whole file.
+    reader.budget = MIN(size, GSFullReadLimit) + 2 * GSPiece;
     NSString *extension = path.pathExtension.lowercaseString;
     if ([@[ @"jpg", @"jpeg", @"jpe" ] containsObject:extension]) {
         long long n = MIN(GSPiece, size);
@@ -265,7 +307,7 @@ static CGImageRef GSPhotoThumbnail(GSRemoteReader *reader, NSString *path, CGFlo
     }
     if (size > GSFullReadLimit)
         return NULL;
-    NSData *whole = [reader readAt:0 length:(NSUInteger)size];
+    NSData *whole = [reader readWhole];
     return whole ? GSThumbnailFromData(whole, maxPixels, 1) : NULL;
 }
 

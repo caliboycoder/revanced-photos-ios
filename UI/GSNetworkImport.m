@@ -454,7 +454,8 @@ static const CGFloat GSThumbnailPoints = 56;
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *memory;
 @property (nonatomic, strong) NSOperationQueue *queue;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
-@property (nonatomic, strong) NSMutableSet<NSString *> *failed;
+// When each thumbnail failed: tried again a minute later (a server that was busy).
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *failed;
 @property (nonatomic, copy) NSString *folder;
 @property (nonatomic) CGFloat scale;
 @end
@@ -475,7 +476,7 @@ static const CGFloat GSThumbnailPoints = 56;
         _queue.maxConcurrentOperationCount = 2;
         _queue.qualityOfService = NSQualityOfServiceUserInitiated;
         _waiting = [NSMutableDictionary dictionary];
-        _failed = [NSMutableSet set];
+        _failed = [NSMutableDictionary dictionary];
         _scale = UIScreen.mainScreen.scale ?: 2;
         NSString *caches =
             NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES)
@@ -570,7 +571,8 @@ static const CGFloat GSThumbnailPoints = 56;
           video:(BOOL)video
          wanted:(BOOL (^)(void))wanted
      completion:(void (^)(UIImage *image))completion {
-    if ([self.failed containsObject:key])
+    NSDate *failedAt = self.failed[key];
+    if (failedAt && -failedAt.timeIntervalSinceNow < 60)
         return;
     NSMutableArray *callers = self.waiting[key];
     if (callers) {
@@ -606,7 +608,7 @@ static const CGFloat GSThumbnailPoints = 56;
             if (image)
                 [self.memory setObject:image forKey:key];
             else if (failed)
-                [self.failed addObject:key];
+                self.failed[key] = NSDate.date;
             if (image)
                 for (void (^caller)(UIImage *) in callers)
                     caller(image);

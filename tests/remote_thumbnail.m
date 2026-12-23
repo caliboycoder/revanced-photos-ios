@@ -16,8 +16,9 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     atomic_fetch_add(&Reads, 1);
     long long offset = [request[@"offset"] longLongValue],
               length = [request[@"length"] longLongValue];
-    // The core refuses longer reads (remote.ReadMax): their replies would not fit.
-    assert(offset >= 0 && length > 0 && length <= 40 * 1024);
+    // As the core takes it: into a file in dest, at most remote.ReadFileMax (16 MB).
+    NSString *dest = request[@"dest"];
+    assert(offset >= 0 && length > 0 && length <= 16 * 1024 * 1024 && dest.length);
     NSString *local = Files[request[@"path"]];
     if (Offline || !local) {
         if (error)
@@ -34,18 +35,10 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         data = [file readDataOfLength:(NSUInteger)MIN(length, size - offset)];
     }
     [file closeFile];
-    NSDictionary *reply = @{@"data" : [data base64EncodedStringWithOptions:0], @"size" : @(size)};
-    // As the core sends it: an envelope that must fit its 60,000-byte message limit.
-    NSData *envelope = [NSJSONSerialization dataWithJSONObject:@{
-        @"ok" : @YES,
-        @"data" : reply
-    }
-                                                       options:0
-                                                         error:nil];
-    assert(envelope.length <= 60000);
-    return reply;
+    NSString *name = [NSString stringWithFormat:@".read-%d", atomic_load(&Reads)];
+    assert([data writeToFile:[dest stringByAppendingPathComponent:name] atomically:NO]);
+    return @{@"file" : name, @"length" : @(data.length), @"size" : @(size)};
 }
-
 static CGImageRef Noise(size_t width, size_t height) {
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
@@ -138,9 +131,12 @@ static long long SizeOf(NSString *path) {
     return [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] fileSize];
 }
 
-static void Check(NSString *remote, NSString *local, BOOL video, long long most, BOOL portrait) {
+// most: bytes it may read; requests: how many reads it may ask the core for.
+static void Check(NSString *remote, NSString *local, BOOL video, long long most, BOOL portrait,
+                  int requests) {
     NSDictionary *server = @{@"kind" : @"smb", @"host" : @"nas", @"password" : @"pw"};
     Files[remote] = local;
+    atomic_store(&Reads, 0);
     CGImageRef image = GSRemoteThumbnailCreate(server, remote, SizeOf(local), video, 180, nil);
     assert(image);
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
@@ -148,9 +144,9 @@ static void Check(NSString *remote, NSString *local, BOOL video, long long most,
     if (!video)
         assert(portrait ? h > w : w > h);
     CGImageRelease(image);
-    NSLog(@"%@: %zux%zu from %lld of %lld bytes", remote, w, h, GSRemoteThumbnailLastFetched,
-          SizeOf(local));
-    assert(GSRemoteThumbnailLastFetched <= most);
+    NSLog(@"%@: %zux%zu from %lld of %lld bytes in %d reads", remote, w, h,
+          GSRemoteThumbnailLastFetched, SizeOf(local), atomic_load(&Reads));
+    assert(GSRemoteThumbnailLastFetched <= most && atomic_load(&Reads) <= requests);
 }
 
 int main(void) {
@@ -163,24 +159,24 @@ int main(void) {
                                 withIntermediateDirectories:YES
                                                  attributes:nil
                                                       error:nil];
-        const long long piece = 32 * 1024;
+        const long long piece = 256 * 1024;
         // A JPEG's Exif preview: only the start of the file is read, and it is turned
         // like the photo.
         NSString *jpeg = WriteImage(directory, @"a.jpg", UTTypeJPEG, YES, 4000, 3000);
         assert(jpeg && SizeOf(jpeg) > 20 * piece);
-        Check(@"/Photos/a.jpg", jpeg, NO, 4 * piece, YES);
+        Check(@"/Photos/a.jpg", jpeg, NO, piece, YES, 1);
         // Anything else is read whole (under the limit), never decoded from a part.
         NSString *plain = WriteImage(directory, @"f.jpg", UTTypeJPEG, NO, 2000, 1500);
         assert(plain);
-        Check(@"/Photos/f.jpg", plain, NO, SizeOf(plain) + 4 * piece, YES);
+        Check(@"/Photos/f.jpg", plain, NO, SizeOf(plain) + piece, YES, 2); // The start, then all.
         NSString *heic = WriteImage(directory, @"b.heic", UTTypeHEIC, YES, 2000, 1500);
         if (heic)
-            Check(@"/Photos/b.heic", heic, NO, SizeOf(heic) + 4 * piece, YES);
+            Check(@"/Photos/b.heic", heic, NO, SizeOf(heic) + piece, YES, 2);
         else
             NSLog(@"No HEIC encoder here: HEIC case skipped");
         NSString *png = WriteImage(directory, @"c.png", UTTypePNG, NO, 2000, 1500);
         assert(png);
-        Check(@"/Photos/c.png", png, NO, SizeOf(png) + 4 * piece, YES);
+        Check(@"/Photos/c.png", png, NO, SizeOf(png) + piece, YES, 2);
         // Over the limit (16 MB) and without an Exif preview: no thumbnail, and no more
         // than the first piece read.
         NSString *huge = WriteImage(directory, @"g.png", UTTypePNG, NO, 4000, 3000);
@@ -193,8 +189,8 @@ int main(void) {
         NSString *fast = WriteMovie(directory, @"d.mov", YES);
         NSString *slow = WriteMovie(directory, @"e.mov", NO);
         assert(SizeOf(slow) > 40 * piece);
-        Check(@"/Photos/d.mov", fast, YES, SizeOf(fast) / 2, NO);
-        Check(@"/Photos/e.mov", slow, YES, SizeOf(slow) / 2, NO);
+        Check(@"/Photos/d.mov", fast, YES, SizeOf(fast) / 2, NO, 40);
+        Check(@"/Photos/e.mov", slow, YES, SizeOf(slow) / 2, NO, 40);
         // A server that fails, a missing file, and a cancelled thumbnail: no image, quickly.
         NSDictionary *server = @{@"kind" : @"smb", @"host" : @"nas", @"password" : @"pw"};
         NSDate *start = NSDate.date;
