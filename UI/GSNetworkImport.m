@@ -6,7 +6,10 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static const NSUInteger GSMaxLinks = 500;
+// Links pasted at once (a guard for typing in a huge text, not a limit users meet: each
+// link can be a whole album), and the photos and videos one paste may add.
+static const NSUInteger GSMaxLinks = 10000;
+static const NSUInteger GSMaxLinkItems = 100000; // As the core's remote.MaxAlbumItems.
 static const NSUInteger GSMaxServerFiles = 20000;
 static const NSUInteger GSMaxFolderDepth = 32;
 
@@ -151,23 +154,48 @@ static NSString *GSAlbumReasonText(NSString *word) {
 }
 // The photos and videos of a shared album link, all pages, off main. Returns nil with
 // *word nil for a link to one file, or nil with *word set when the album cannot be
-// read; *album is the first page (kind, title, reduced).
-static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **album,
-                                             NSString **word) {
+// read; *album is the first page (kind, title, reduced). While the core reads a large
+// album, found (any thread) gets the items found so far, and stop is asked whether to
+// cancel the reading.
+static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **album, NSString **word,
+                                             void (^found)(NSUInteger), BOOL (^stop)(void)) {
     NSMutableArray *items = [NSMutableArray array];
     // Written to the out parameters after the loop (see GSListFolder).
     NSDictionary *first = nil;
     NSString *failure = nil;
     BOOL single = NO;
     NSInteger cursor = 0;
+    NSString *reading = NSUUID.UUID.UUIDString;
+    dispatch_queue_t queue =
+        dispatch_queue_create("dev.revancedphotos.expand-progress", DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t poll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(poll, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
+                              NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(poll, ^{
+        if (stop()) {
+            GSRequest(@{@"op" : @"remote_cancel", @"id" : reading}, nil);
+            return;
+        }
+        NSDictionary *state = GSRequest(@{@"op" : @"remote_progress", @"id" : reading}, nil);
+        if ([state[@"active"] boolValue])
+            found((NSUInteger)MAX([state[@"done"] longLongValue], 0LL));
+    });
+    dispatch_resume(poll);
     while (cursor >= 0) {
         @autoreleasepool {
             NSError *error = nil;
-            NSDictionary *page = GSRequest(
-                @{@"op" : @"remote_expand",
-                  @"url" : link,
-                  @"cursor" : @(cursor)},
-                &error);
+            // The first page reads the album (with an id to follow); later ones page it.
+            NSMutableDictionary *request =
+                [@{@"op" : @"remote_expand",
+                   @"url" : link,
+                   @"cursor" : @(cursor)} mutableCopy];
+            if (cursor == 0)
+                request[@"id"] = reading;
+            NSDictionary *page = GSRequest(request, &error);
+            if (cursor == 0)
+                dispatch_sync(queue, ^{
+                    dispatch_source_cancel(poll);
+                });
             if (!page) {
                 NSString *reason = error.userInfo[@"GSCoreError"];
                 failure = [reason isKindOfClass:NSString.class] ? reason : @"server_error";
@@ -187,10 +215,13 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
             NSInteger next =
                 [page[@"next"] isKindOfClass:NSNumber.class] ? [page[@"next"] integerValue] : -1;
             cursor = next > cursor ? next : -1;
-            if (items.count >= GSMaxServerFiles)
+            if (items.count >= GSMaxLinkItems)
                 break;
         }
     }
+    dispatch_sync(queue, ^{
+        dispatch_source_cancel(poll); // When the first request did not return a page.
+    });
     if (failure) {
         *word = failure;
         return nil;
@@ -227,10 +258,10 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
                                         target:self
                                         action:@selector(send)];
     UILabel *hint = [UILabel new];
-    hint.text = GSL(@"Paste links to photos or videos, or to shared albums, one per line (up to "
-                    @"500). Google Photos albums, iCloud Shared Albums and iCloud Links upload "
-                    @"everything in them. Dropbox and Google Drive file links work; folder links "
-                    @"do not.");
+    hint.text = GSL(@"Paste links to photos or videos, or to shared albums, one per line. Each "
+                    @"Google Photos album, iCloud Shared Album or iCloud Link uploads everything "
+                    @"in it, however many photos it has. Dropbox and Google Drive file links "
+                    @"work; folder links do not.");
     hint.numberOfLines = 0;
     hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     hint.textColor = UIColor.secondaryLabelColor;
@@ -334,13 +365,27 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
         for (NSString *link in links) {
             if (!weak || weak.stopReading)
                 return;
-            if (items.count >= GSMaxServerFiles) {
+            if (items.count >= GSMaxLinkItems) {
                 truncated = YES;
                 break;
             }
             NSDictionary *album = nil;
             NSString *word = nil;
-            NSArray<NSDictionary *> *entries = GSExpandLink(link, &album, &word);
+            NSUInteger before = inAlbums;
+            NSArray<NSDictionary *> *entries = GSExpandLink(
+                link, &album, &word,
+                ^(NSUInteger found) {
+                    NSString *line = [NSString
+                        stringWithFormat:GSL(@"Reading links… %lu photos and videos found"),
+                                         (unsigned long)(before + found)];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (weak.reading && !weak.stopReading)
+                            weak.count.text = line;
+                    });
+                },
+                ^BOOL {
+                    return !weak || weak.stopReading;
+                });
             if (word) {
                 unreadable++;
                 failure = failure ?: word;
@@ -355,9 +400,9 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
             }
             albums++;
             reduced |= [album[@"reduced"] boolValue];
-            truncated |= [album[@"truncated"] boolValue]; // More than 20,000 in the album.
+            truncated |= [album[@"truncated"] boolValue]; // Over the core's guard.
             for (NSDictionary *e in entries) {
-                if (items.count >= GSMaxServerFiles) {
+                if (items.count >= GSMaxLinkItems) {
                     truncated = YES;
                     break;
                 }
@@ -405,7 +450,13 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
                 [lines addObject:[NSString stringWithFormat:GSL(@"Also %lu other links."),
                                                             (unsigned long)singles]];
             if (truncated)
-                [lines addObject:GSL(@"Only the first 20,000 are uploaded.")];
+                [lines addObject:
+                           [NSString
+                               stringWithFormat:
+                                   GSL(@"Only the first %@ are uploaded."),
+                                   [NSNumberFormatter
+                                       localizedStringFromNumber:@(GSMaxLinkItems)
+                                                     numberStyle:NSNumberFormatterDecimalStyle]]];
             if (reduced)
                 [lines addObject:GSL(@"iCloud Shared Albums keep smaller copies (photos up to "
                                      @"about 2048 pixels, videos at 720p), and Pixel uploads "

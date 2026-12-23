@@ -172,7 +172,7 @@ func googleMediaURL(raw string) (*url.URL, bool) {
 	return u, true
 }
 
-func expandGoogle(ctx context.Context, u *url.URL) (*Album, error) {
+func expandGoogle(ctx context.Context, u *url.URL, found func(int)) (*Album, error) {
 	share, err := googleShareURL(ctx, u)
 	if err != nil {
 		return nil, err
@@ -181,7 +181,7 @@ func expandGoogle(ctx context.Context, u *url.URL) (*Album, error) {
 	album := &Album{Kind: "google_photos", Items: []AlbumItem{}}
 	seen := map[string]bool{}
 	token := ""
-	for pages := 0; pages < 200; pages++ {
+	for pages := 0; pages < MaxAlbumItems/100; pages++ { // A guard; pages hold up to 300.
 		items, next, title, err := googlePage(ctx, albumKey, key, token)
 		if err != nil {
 			return nil, err
@@ -210,6 +210,7 @@ func expandGoogle(ctx context.Context, u *url.URL) (*Album, error) {
 			}
 			album.Items = append(album.Items, item)
 		}
+		found(len(album.Items))
 		if next == "" || next == token || len(album.Items) > MaxAlbumItems || (added == 0 && photo == "") ||
 			(photo != "" && len(album.Items) > 0) {
 			break
@@ -243,7 +244,7 @@ func freshGoogleURL(ctx context.Context, u *url.URL, id string) (string, bool) {
 			return found, ok
 		}
 	}
-	album, err := expandGoogle(ctx, u)
+	album, err := expandGoogle(ctx, u, func(int) {})
 	if err != nil {
 		return "", false
 	}

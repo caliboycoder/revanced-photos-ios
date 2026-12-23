@@ -39,8 +39,10 @@ type Album struct {
 	Truncated bool
 }
 
-// MaxAlbumItems bounds one album, like a folder tree on a server.
-const MaxAlbumItems = 20000
+// MaxAlbumItems guards against a service that never stops paging; it is not a limit
+// users meet (a Google Photos album holds at most 20,000 items, and iCloud Shared
+// Albums are bounded only by the owner's storage).
+const MaxAlbumItems = 100000
 
 // albumKind names the service of a link, or "" for a link to one file.
 func albumKind(u *url.URL) string {
@@ -88,18 +90,27 @@ var ErrNotAlbum = errors.New("not_album")
 // ExpandLink lists the photos and videos of a shared album or link, or returns
 // ErrNotAlbum for any other link.
 func ExpandLink(ctx context.Context, raw string) (*Album, error) {
+	return ExpandLinkProgress(ctx, raw, nil)
+}
+
+// ExpandLinkProgress is ExpandLink reporting the number of items found so far to found
+// (may be nil) while a large album is read.
+func ExpandLinkProgress(ctx context.Context, raw string, found func(int)) (*Album, error) {
 	u, err := parseLink(raw)
 	if err != nil {
 		return nil, err
 	}
+	if found == nil {
+		found = func(int) {}
+	}
 	var album *Album
 	switch albumKind(u) {
 	case "google_photos":
-		album, err = expandGoogle(ctx, u)
+		album, err = expandGoogle(ctx, u, found)
 	case "icloud_shared_album":
 		album, err = expandSharedAlbum(ctx, u)
 	case "icloud_link":
-		album, err = expandICloudLink(ctx, u)
+		album, err = expandICloudLink(ctx, u, found)
 	default:
 		return nil, ErrNotAlbum
 	}

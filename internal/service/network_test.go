@@ -383,3 +383,93 @@ func TestRemoteRead(t *testing.T) {
 		}
 	}
 }
+
+// remote_expand with an id reports the items found while a large album is read, and
+// remote_cancel stops the reading.
+func TestRemoteExpandProgressAndCancel(t *testing.T) {
+	const n = 3000
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/ckdatabasews.icloud.com/"):
+			fmt.Fprint(w, `{"results":[{"containerIdentifier":"com.apple.photos.cloud","databaseScope":"SHARED",
+			  "zoneID":{"zoneName":"SharedCollection-X","ownerRecordName":"_o"},
+			  "anonymousPublicAccess":{"token":"tok","tokenTTL":1200000,"databasePartition":"https://p120-ckdatabasews.icloud.com:443"}}]}`)
+		case strings.HasPrefix(r.URL.Path, "/p120-ckdatabasews.icloud.com/"):
+			time.Sleep(20 * time.Millisecond)
+			var v map[string]any
+			json.NewDecoder(r.Body).Decode(&v)
+			rank := int(v["query"].(map[string]any)["filterBy"].([]any)[1].(map[string]any)["fieldValue"].(map[string]any)["value"].(float64))
+			records := []any{}
+			for i := rank; i < rank+100 && i < n; i++ {
+				name := fmt.Sprintf("M%05d", i)
+				records = append(records, map[string]any{"recordName": name, "recordType": "CPLMaster", "fields": map[string]any{
+					"resOriginalRes": map[string]any{"value": map[string]any{"downloadURL": "https://cvws.icloud-content.com/x/${f}", "size": 1}}}},
+					map[string]any{"recordName": fmt.Sprint("A", i), "recordType": "CPLAsset", "fields": map[string]any{
+						"masterRef": map[string]any{"value": map[string]any{"recordName": name}}}})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"records": records})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	local := strings.TrimPrefix(server.URL, "http://")
+	remote.RewriteForTests(func(u *url.URL) *url.URL {
+		c := *u
+		c.Scheme, c.Host, c.Path, c.RawPath = "http", local, "/"+u.Hostname()+u.Path, ""
+		return &c
+	})
+	defer remote.RewriteForTests(nil)
+	e := newEngine(t, nil)
+	link := "https://photos.icloud.com/shared/album/0bdZYPjRYBpqLBb8g0O5jkHOw"
+	progress := func(id string) (bool, float64) {
+		var p struct {
+			Active bool    `json:"active"`
+			Done   float64 `json:"done"`
+		}
+		json.Unmarshal(call(t, e, "settings", map[string]any{"op": "remote_progress", "id": id}).Data, &p)
+		return p.Active, p.Done
+	}
+	// Whole: progress grows while it reads, and the transfer is gone afterwards.
+	done := make(chan reply, 1)
+	go func() {
+		done <- call(t, e, "settings", map[string]any{"op": "remote_expand", "url": link, "cursor": 0, "id": "x-1"})
+	}()
+	var seen []float64
+	for len(done) == 0 {
+		if active, n := progress("x-1"); active {
+			seen = append(seen, n)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	r := <-done
+	var page struct {
+		Total int `json:"total"`
+	}
+	if !r.OK || json.Unmarshal(r.Data, &page) != nil || page.Total != n {
+		t.Fatalf("expand %+v", r)
+	}
+	if len(seen) < 3 || seen[len(seen)-1] <= seen[0] {
+		t.Fatalf("progress seen %v", seen)
+	}
+	if active, _ := progress("x-1"); active {
+		t.Fatal("the transfer is still registered")
+	}
+	// Cancelled midway.
+	go func() {
+		done <- call(t, e, "settings", map[string]any{"op": "remote_expand", "url": link, "cursor": 0, "id": "x-2"})
+	}()
+	for {
+		if _, n := progress("x-2"); n >= 500 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	call(t, e, "settings", map[string]any{"op": "remote_cancel", "id": "x-2"})
+	if r := <-done; r.OK || r.Error != "cancelled" {
+		t.Fatalf("cancelled expand %+v", r)
+	}
+	if r := call(t, e, "settings", map[string]any{"op": "remote_expand", "url": link, "id": "bad id!"}); r.OK {
+		t.Fatal("bad id accepted")
+	}
+}

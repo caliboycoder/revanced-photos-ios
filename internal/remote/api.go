@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// ListTimeout bounds one folder listing; ExpandTimeout the listing of an album link
-// (20,000 items take up to 200 requests).
+// ListTimeout bounds one folder listing; ExpandTimeout the reading of an album link
+// (100 items per iCloud request, 300 per Google page).
 var (
 	ListTimeout   = 2 * time.Minute
-	ExpandTimeout = 5 * time.Minute
+	ExpandTimeout = 30 * time.Minute // Each request has its own limits (HeaderTimeout).
 )
 
 // Reason reduces any error to the fixed reasons above, so nothing else (paths, server
@@ -103,11 +103,11 @@ func Fetch(ctx context.Context, s Server, p, dir string, max int64, progress Pro
 }
 
 // Expand lists the photos and videos of a shared album link (ErrNotAlbum for a link
-// to one file).
-func Expand(ctx context.Context, raw string) (*Album, error) {
+// to one file), reporting the items found so far to found (may be nil).
+func Expand(ctx context.Context, raw string, found func(int)) (*Album, error) {
 	ctx, cancel := context.WithTimeout(ctx, ExpandTimeout)
 	defer cancel()
-	album, err := ExpandLink(ctx, raw)
+	album, err := ExpandLinkProgress(ctx, raw, found)
 	if errors.Is(err, ErrNotAlbum) {
 		return nil, ErrNotAlbum
 	}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -432,7 +433,7 @@ func isVideoType(t string) bool {
 // cmmPage is the number of photos asked for per query (each comes with its master).
 const cmmPage = 100
 
-func expandICloudLink(ctx context.Context, u *url.URL) (*Album, error) {
+func expandICloudLink(ctx context.Context, u *url.URL, found func(int)) (*Album, error) {
 	guid, err := cmmGUIDOf(u)
 	if err != nil {
 		return nil, err
@@ -444,16 +445,25 @@ func expandICloudLink(ctx context.Context, u *url.URL) (*Album, error) {
 	album := &Album{Kind: "icloud_link", Title: share.title, Items: []AlbumItem{}}
 	seen := map[string]bool{}
 	for rank := 0; len(album.Items) <= MaxAlbumItems; {
-		records, err := share.call(ctx, "query", map[string]any{
-			"query": map[string]any{
-				"recordType": "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted",
-				"filterBy": []map[string]any{
-					{"fieldName": "direction", "comparator": "EQUALS", "fieldValue": map[string]any{"value": "ASCENDING", "type": "STRING"}},
-					{"fieldName": "startRank", "comparator": "EQUALS", "fieldValue": map[string]any{"value": rank, "type": "INT64"}},
+		query := func() map[string]any {
+			return map[string]any{
+				"query": map[string]any{
+					"recordType": "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted",
+					"filterBy": []map[string]any{
+						{"fieldName": "direction", "comparator": "EQUALS", "fieldValue": map[string]any{"value": "ASCENDING", "type": "STRING"}},
+						{"fieldName": "startRank", "comparator": "EQUALS", "fieldValue": map[string]any{"value": rank, "type": "INT64"}},
+					},
 				},
-			},
-			"resultsLimit": 2 * cmmPage,
-		})
+				"resultsLimit": 2 * cmmPage,
+			}
+		}
+		records, err := share.call(ctx, "query", query())
+		if errors.Is(err, ErrAuth) {
+			// The link's token lasts 20 minutes; a large album takes longer to read.
+			if share, err = resolveCMM(ctx, guid, true); err == nil {
+				records, err = share.call(ctx, "query", query())
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -493,6 +503,7 @@ func expandICloudLink(ctx context.Context, u *url.URL) (*Album, error) {
 			}
 			album.Items = append(album.Items, item)
 		}
+		found(len(album.Items))
 		if assets == 0 {
 			break
 		}

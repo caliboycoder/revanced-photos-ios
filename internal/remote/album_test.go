@@ -608,3 +608,83 @@ func TestICloudSharedCollection(t *testing.T) {
 		t.Fatalf("token kept for %v", left)
 	}
 }
+
+// largeICloudAlbum serves an iCloud Shared Album (SharedCollection zone) of n items in
+// pages of 100, whose token is refused once after expireAfter pages.
+func largeICloudAlbum(t *testing.T, n, expireAfter int) (*fakeServices, *int) {
+	f := newFakeServices(t)
+	resolves := 0
+	f.handle("ckdatabasews.icloud.com", func(w http.ResponseWriter, r *http.Request) {
+		resolves++
+		fmt.Fprintf(w, `{"results":[{"containerIdentifier":"com.apple.photos.cloud","databaseScope":"SHARED",
+		  "zoneID":{"zoneName":"SharedCollection-BIG","ownerRecordName":"_owner"},
+		  "anonymousPublicAccess":{"token":"tok-%d","tokenTTL":1200000,"databasePartition":"https://p120-ckdatabasews.icloud.com:443"}}]}`, resolves)
+	})
+	var mu sync.Mutex
+	pages := 0
+	f.handle("p120-ckdatabasews.icloud.com", func(w http.ResponseWriter, r *http.Request) {
+		v := readJSON(t, r)
+		mu.Lock()
+		pages++
+		expired := pages == expireAfter+1 && r.URL.Query().Get("publicAccessAuthToken") == "tok-1"
+		mu.Unlock()
+		if expired {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		rank := int(v["query"].(map[string]any)["filterBy"].([]any)[1].(map[string]any)["fieldValue"].(map[string]any)["value"].(float64))
+		records := []any{}
+		for i := rank; i < rank+100 && i < n; i++ {
+			name := fmt.Sprintf("M%06d", i)
+			records = append(records, map[string]any{"recordName": name, "recordType": "CPLMaster", "fields": map[string]any{
+				"filenameEnc":    map[string]any{"value": b64(fmt.Sprintf("IMG_%06d.JPG", i)), "type": "ENCRYPTED_BYTES"},
+				"resOriginalRes": map[string]any{"value": map[string]any{"downloadURL": "https://cvws.icloud-content.com/B/x/${f}", "size": 10}}}},
+				map[string]any{"recordName": fmt.Sprint("A", i), "recordType": "CPLAsset", "fields": map[string]any{
+					"masterRef": map[string]any{"value": map[string]any{"recordName": name}}}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"records": records})
+	})
+	return f, &resolves
+}
+
+// Albums larger than the old 20,000-item cap are read whole, the token is renewed when
+// it runs out during a long reading, and the items found are reported as they come.
+func TestLargeAlbumNotCut(t *testing.T) {
+	const n = 25000
+	_, resolves := largeICloudAlbum(t, n, 120)
+	var reports []int
+	album, err := ExpandLinkProgress(context.Background(), "https://photos.icloud.com/shared/album/0bdZYPjRYBpqLBb8g0O5jkHOw", func(found int) {
+		reports = append(reports, found)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(album.Items) != n || album.Truncated || album.Items[n-1].Ref != fmt.Sprintf("M%06d", n-1) {
+		t.Fatalf("%d items, truncated %v", len(album.Items), album.Truncated)
+	}
+	if *resolves != 2 {
+		t.Fatalf("the link was resolved %d times, want 2 (once more after the token ran out)", *resolves)
+	}
+	if len(reports) < n/100 || reports[0] != 100 || reports[len(reports)-1] != n {
+		t.Fatalf("progress reports %d, first %v", len(reports), reports[:min(3, len(reports))])
+	}
+	for i := 1; i < len(reports); i++ {
+		if reports[i] < reports[i-1] {
+			t.Fatal("progress went backwards")
+		}
+	}
+}
+
+// A cancelled reading stops between pages.
+func TestExpandCancel(t *testing.T) {
+	largeICloudAlbum(t, 50000, 1000000)
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := ExpandLinkProgress(ctx, "https://photos.icloud.com/shared/album/0bdZYPjRYBpqLBb8g0O5jkHOw", func(found int) {
+		if found >= 1000 {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) && !errors.Is(Reason(ctx, err), ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
+	}
+}

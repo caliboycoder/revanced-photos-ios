@@ -194,7 +194,7 @@ func (e *Engine) remoteList(r Request) (any, error) {
 // album again, later pages come from that reading. A link to one file answers
 // {"album": false}.
 func (e *Engine) remoteExpand(r Request) (any, error) {
-	if r.URL == "" || len(r.URL) > 4096 || r.Cursor < 0 {
+	if r.URL == "" || len(r.URL) > 4096 || r.Cursor < 0 || (r.ID != "" && !validTransferID(r.ID)) {
 		return nil, errRequest
 	}
 	sum := sha256.Sum256([]byte(r.URL))
@@ -207,7 +207,21 @@ func (e *Engine) remoteExpand(r Request) (any, error) {
 	}
 	e.remote.mu.Unlock()
 	if r.Cursor == 0 || cached == nil {
-		album, err := remote.Expand(context.Background(), r.URL)
+		// With an id, remote_progress reports the items found so far ("done") and
+		// remote_cancel stops the reading.
+		ctx := context.Background()
+		var found func(int)
+		if r.ID != "" {
+			var t *transfer
+			var end func()
+			var err error
+			if ctx, t, end, err = e.startTransfer(r.ID); err != nil {
+				return nil, err
+			}
+			defer end()
+			found = func(n int) { t.done.Store(int64(n)) }
+		}
+		album, err := remote.Expand(ctx, r.URL, found)
 		if errors.Is(err, remote.ErrNotAlbum) {
 			return map[string]any{"album": false}, nil
 		}
@@ -219,13 +233,19 @@ func (e *Engine) remoteExpand(r Request) (any, error) {
 		if e.remote.expansions == nil {
 			e.remote.expansions = map[string]*expansion{}
 		}
-		for len(e.remote.expansions) >= listingKeep { // Drop the oldest.
+		kept := len(album.Items)
+		for _, x := range e.remote.expansions {
+			kept += len(x.album.Items)
+		}
+		// Drop the oldest while too many albums, or too many items, are kept.
+		for len(e.remote.expansions) > 0 && (len(e.remote.expansions) >= listingKeep || kept > expansionKeep) {
 			oldest := ""
 			for k, x := range e.remote.expansions {
 				if oldest == "" || x.at.Before(e.remote.expansions[oldest].at) {
 					oldest = k
 				}
 			}
+			kept -= len(e.remote.expansions[oldest].album.Items)
 			delete(e.remote.expansions, oldest)
 		}
 		e.remote.expansions[key] = cached
@@ -252,6 +272,34 @@ func (e *Engine) remoteExpand(r Request) (any, error) {
 		"total": len(items)}, nil
 }
 
+// startTransfer registers a request remote_progress and remote_cancel follow by id;
+// end removes it.
+func (e *Engine) startTransfer(id string) (context.Context, *transfer, func(), error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &transfer{cancel: cancel}
+	t.total.Store(-1)
+	e.remote.mu.Lock()
+	if e.remote.transfers == nil {
+		e.remote.transfers = map[string]*transfer{}
+	}
+	if e.remote.transfers[id] != nil {
+		e.remote.mu.Unlock()
+		cancel()
+		return nil, nil, nil, errRequest
+	}
+	e.remote.transfers[id] = t
+	e.remote.mu.Unlock()
+	return ctx, t, func() {
+		e.remote.mu.Lock()
+		delete(e.remote.transfers, id)
+		e.remote.mu.Unlock()
+		cancel()
+	}, nil
+}
+
+// expansionKeep bounds the album items kept for paging (all cached albums together).
+const expansionKeep = 2 * remote.MaxAlbumItems
+
 // remoteFetch downloads one file (from a server path or a link) into r.Dest. r.Max
 // limits its size (the space the app has for it; 0: no limit). It blocks until done;
 // remote_progress and remote_cancel follow it by r.ID.
@@ -262,31 +310,16 @@ func (e *Engine) remoteFetch(r Request) (any, error) {
 	if err := remote.CheckDest(r.Dest, e.root); err != nil {
 		return nil, errRequest
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	t := &transfer{cancel: cancel}
-	t.total.Store(-1)
-	e.remote.mu.Lock()
-	if e.remote.transfers == nil {
-		e.remote.transfers = map[string]*transfer{}
+	ctx, t, end, err := e.startTransfer(r.ID)
+	if err != nil {
+		return nil, err
 	}
-	if e.remote.transfers[r.ID] != nil {
-		e.remote.mu.Unlock()
-		return nil, errRequest
-	}
-	e.remote.transfers[r.ID] = t
-	e.remote.mu.Unlock()
-	defer func() {
-		e.remote.mu.Lock()
-		delete(e.remote.transfers, r.ID)
-		e.remote.mu.Unlock()
-	}()
+	defer end()
 	progress := func(done, total int64) {
 		t.done.Store(done)
 		t.total.Store(total)
 	}
 	var info remote.Info
-	var err error
 	if r.Ref != "" {
 		info, err = remote.FetchFromAlbum(ctx, r.URL, r.Ref, r.Dest, r.Max, progress)
 	} else if r.URL != "" {
