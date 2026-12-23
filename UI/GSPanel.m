@@ -23,6 +23,7 @@
 #import "../Native/GSBackupRequests.h"
 #import "../Native/GSPhotosIntegration.h"
 #import "../Native/GSUploadMonitor.h"
+#import "../Native/GSKeepAwake.h"
 #import "../Native/GSPromoFilter.h"
 #import "GSLibraryTools.h"
 #import "../Media/GSQueueEstimate.h"
@@ -551,7 +552,7 @@ static const NSUInteger GSHistoryShown = 100;
     if (GSIsGooglePhotos())
         [groups addObject:@{
             @"title" : GSL(@"Google Photos integration"),
-            @"rows" : @[ @10 ],
+            @"rows" : @[ @10, @36 ],
             @"footer" : GS_BACKUP_HELP
         }];
     [groups addObject:@{
@@ -572,7 +573,7 @@ static const NSUInteger GSHistoryShown = 100;
                  @"fixed when queued. Verify storage usage and original data in Google Photos.\n")
                 stringByAppendingString:GS_QUEUED_HELP]
     }];
-    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9, @24 ]}];
+    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @34, @9, @35, @24 ]}];
     return groups;
 }
 // Groups after the upload history (settings only).
@@ -665,6 +666,8 @@ static const NSUInteger GSHistoryShown = 100;
         return GSPhotosGlassEnabled();
     if (control == 26)
         return GSPromoFilterEnabled();
+    if (control == 36)
+        return GSBackupDimmingEnabled();
 #if GS_JAILED
     if (control == 25)
         return GSBackgroundUploadsEnabled();
@@ -686,6 +689,11 @@ static const NSUInteger GSHistoryShown = 100;
     }
     if (control == 26) {
         GSSetPromoFilter(desired);
+        [self reloadTablePreservingPosition];
+        return;
+    }
+    if (control == 36) {
+        GSSetBackupDimming(desired);
         [self reloadTablePreservingPosition];
         return;
     }
@@ -801,7 +809,10 @@ static const NSUInteger GSHistoryShown = 100;
             GSL(@"Album status"),
             GSL(@"Integrity report"),
             GSL(@"Upload from links"),
-            GSL(@"Network servers")
+            GSL(@"Network servers"),
+            GSL(@"Clear failed uploads"),
+            GSL(@"Clear all tasks"),
+            GSL(@"Auto-dim screen")
         ];
         NSArray *icons = @[
             @"photo",
@@ -837,7 +848,10 @@ static const NSUInteger GSHistoryShown = 100;
             @"waveform.path.ecg",
             @"checkmark.shield",
             @"link",
-            @"server.rack"
+            @"server.rack",
+            @"xmark.circle",
+            @"trash.circle",
+            @"sun.min"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -902,8 +916,12 @@ static const NSUInteger GSHistoryShown = 100;
             cell.detailTextLabel.text = self.accounts[@"selected"];
         if (control == 13)
             cell.detailTextLabel.text = GSL(@"Check the connection for the signed-in account");
-        if (control == 7)
+        if (control == 7 || control == 35)
             cell.textLabel.textColor = UIColor.systemRedColor;
+        if (control == 36)
+            cell.detailTextLabel.text = GSL(
+                @"While uploads run, lower the brightness and cover the screen with black after "
+                @"30 seconds without touches. Tap anywhere to wake.");
         if (control == 20)
             cell.detailTextLabel.text = GSL(@"Photos and videos from Files, including whole "
                                             @"folders. For an external drive in LiveContainer, "
@@ -970,7 +988,7 @@ static const NSUInteger GSHistoryShown = 100;
         }
 #endif
         if ((control >= 3 && control <= 5) || control == 10 || control == 11 || control == 16 ||
-            control == 19 || control == 25 || control == 26) {
+            control == 19 || control == 25 || control == 26 || control == 36) {
             UISwitch *toggle = (UISwitch *)cell.accessoryView;
             if (!toggle) {
                 toggle = [UISwitch new];
@@ -984,8 +1002,8 @@ static const NSUInteger GSHistoryShown = 100;
             toggle.tag = control;
             toggle.accessibilityLabel = titles[control];
             toggle.onTintColor = tableView.tintColor;
-            toggle.enabled = control == 19                      ? GSPhotosGlassAvailable()
-                             : (control == 25 || control == 26) ? YES
+            toggle.enabled = control == 19 ? GSPhotosGlassAvailable()
+                             : (control == 25 || control == 26 || control == 36) ? YES
                              : control == 16
                                  ? GSUnlimitedStorageAvailable()
                                  : !self.busy && (control == 10   ? GSNativeRoutingAvailable()
@@ -1321,6 +1339,31 @@ static const NSUInteger GSHistoryShown = 100;
     [self configureSheetPopover:share];
     [self presentViewController:share animated:YES completion:nil];
 }
+// Clear failed uploads / Clear all tasks, after a confirmation. Clear all also stops a
+// running import so it does not queue more right after the queue was emptied.
+- (void)confirmQueueClear:(BOOL)all {
+    NSString *title = all ? GSL(@"Clear all tasks") : GSL(@"Clear failed uploads");
+    UIAlertController *a = [UIAlertController
+        alertControllerWithTitle:title
+                         message:all ? GSL(@"Stop current uploads and remove every queued, failed "
+                                           @"and completed task with its prepared files? Items "
+                                           @"already saved in Google Photos stay there.")
+                                     : GSL(@"Remove all failed uploads and their prepared files? "
+                                           @"They can no longer be retried.")
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction
+                     actionWithTitle:title
+                               style:UIAlertActionStyleDestructive
+                             handler:^(UIAlertAction *action) {
+                                 if (all)
+                                     GSStopBatchImport(NO);
+                                 [self request:@{@"op" : all ? @"clear_all" : @"clear_failed"}];
+                             }]];
+    [a addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                          style:UIAlertActionStyleCancel
+                                        handler:nil]];
+    [self sheet:a];
+}
 - (void)toggleNativeRouting {
     if (GSNativeRoutingEnabled()) {
         GSSetNativeRouting(NO, nil);
@@ -1396,7 +1439,7 @@ static const NSUInteger GSHistoryShown = 100;
         [self exportUploadDiagnostics];
         return;
     }
-    if (control == 16 || control == 19 || control == 25 || control == 26)
+    if (control == 16 || control == 19 || control == 25 || control == 26 || control == 36)
         return;
     UIViewController *tool = control == 21   ? [GSNotBackedUpController new]
                              : control == 28 ? [GSOtherUploadsController new]
@@ -1475,6 +1518,8 @@ static const NSUInteger GSHistoryShown = 100;
             return; // Use the visible switch; no hidden value cycling.
         if (control == 6 || control == 7)
             [self accountAction:control == 7];
+        else if (control == 34 || control == 35)
+            [self confirmQueueClear:control == 35];
         else
             [self request:@{@"op" : control == 8 ? @"retry_failed" : @"clear_completed"}];
     } else if (path.section == self.queueSection && path.row < self.jobs.count) {

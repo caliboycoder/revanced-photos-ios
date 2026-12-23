@@ -10,6 +10,7 @@
 static atomic_bool online = YES, reachable = YES, holdReply = NO, waiting = NO;
 static atomic_ulong revision, requests;
 static dispatch_semaphore_t releaseReply;
+static NSDictionary *profiles;
 BOOL GSIsGooglePhotos(void) {
     return YES;
 }
@@ -41,10 +42,12 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
     assert(!NSThread.isMainThread);
     assert([request[@"op"] isEqual:@"upload_summary"]);
     requests++;
-    NSDictionary *summary = @{
+    NSMutableDictionary *summary = [@{
         @"completionRevision" : @(atomic_load(&revision)),
         @"conditions" : @{@"online" : @(atomic_load(&online))}
-    };
+    } mutableCopy];
+    if (profiles)
+        summary[@"profiles"] = profiles;
     if (atomic_load(&holdReply)) {
         waiting = YES;
         dispatch_semaphore_wait(releaseReply, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
@@ -95,6 +98,7 @@ int main(void) {
             return a.fetches == 2;
         });
         assert(b.fetches == 1);
+
         Poll();
         assert(a.fetches == 2 && [GSUploadMonitorSnapshot()[@"syncSignals"] integerValue] == 1);
         online = NO;
@@ -138,6 +142,7 @@ int main(void) {
         });
         assert(b.fetches == 1);
         assert(![GSUploadMonitorSnapshot()[@"identityMatched"] boolValue]);
+        assert(!GSUploadQueueActive());
         Poll();
         Await(^BOOL {
             return b.fetches == 2;
@@ -188,6 +193,56 @@ int main(void) {
         Await(^BOOL {
             return a.fetches == 8;
         });
+        // Keep-awake input: uploads in flight for the current account while online.
+        __block NSUInteger updates = 0;
+        [NSNotificationCenter.defaultCenter addObserverForName:GSUploadMonitorDidUpdateNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+                                                        assert(NSThread.isMainThread);
+                                                        updates++;
+                                                    }];
+        assert(!GSUploadQueueActive());
+        profiles = @{@"original" : @{@"states" : @{@"pending" : @5, @"failed" : @2}}};
+        NSUInteger beforeUpdates = updates;
+        Poll();
+        assert(!GSUploadQueueActive() && updates > beforeUpdates);
+        for (NSString *state in @[ @"preparing", @"uploading", @"committing" ]) {
+            profiles = @{
+                @"original" : @{@"states" : @{@"completed" : @3}},
+                @"saver" : @{@"states" : @{state : @1}}
+            };
+            Poll();
+            assert(GSUploadQueueActive());
+        }
+        online = NO;
+        Poll();
+        assert(!GSUploadQueueActive());
+        online = YES;
+        Poll();
+        assert(GSUploadQueueActive());
+        reachable = NO;
+        Poll();
+        assert(!GSUploadQueueActive());
+        reachable = YES;
+        Poll();
+        assert(GSUploadQueueActive());
+        GSSetUploadHostForeground(NO);
+        assert(!GSUploadQueueActive());
+        Poll();
+        assert(GSUploadQueueActive());
+        ((GSFixtureIdentity *)accountA->_ssoIdentity).hasValidAuth = NO;
+        unsigned long beforeAuthLoss = requests;
+        beforeUpdates = updates;
+        GSSetUploadHostForeground(YES);
+        assert(!GSUploadQueueActive() && requests == beforeAuthLoss && updates > beforeUpdates);
+        ((GSFixtureIdentity *)accountA->_ssoIdentity).hasValidAuth = YES;
+        Poll();
+        assert(GSUploadQueueActive());
+        profiles = nil;
+        Poll();
+        assert(!GSUploadQueueActive());
+
         GSFixtureSelectAccount(nil);
         before = requests;
         GSSetUploadHostForeground(YES);

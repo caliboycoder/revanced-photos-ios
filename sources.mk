@@ -22,6 +22,7 @@ GUNSHOT_HOST_FILES = \
 	Native/GSBackupRequests.m \
 	Native/GSPhotosIntegration.m \
 	Native/GSUploadMonitor.m \
+	Native/GSKeepAwake.m \
 	Native/GSBackupLifecycle.m \
 	Native/GSUploadDiagnostics.m \
 	Native/GSUnlimitedStorage.m \

@@ -2,6 +2,7 @@
 #import "../Media/GSLibrary.h"
 #import "../Media/GSBatchImport.h"
 #import "../Media/GSExporter.h"
+#import "../Native/GSKeepAwake.h"
 #import "../Native/GSNativeAccount.h"
 #import "../Shared/GSLocalization.h"
 #import "../Shared/IPCProtocol.h"
@@ -176,10 +177,9 @@ static void GSUploadAssetsWithOptions(UIViewController *controller, NSArray<PHAs
 }
 
 // Keeps the screen on while a long check runs; uploads and checks stop when it locks.
+// Shared with the upload keep-awake (GSKeepAwake.m), so neither turns it off under the other.
 static void GSKeepAwake(BOOL awake) {
-    static NSInteger holders;
-    holders = MAX(0, holders + (awake ? 1 : -1));
-    UIApplication.sharedApplication.idleTimerDisabled = holders > 0;
+    GSKeepAwakeHold(awake);
 }
 
 #pragma mark - Wrapping section text

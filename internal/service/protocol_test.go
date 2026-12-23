@@ -20,6 +20,8 @@ func TestRolePermissions(t *testing.T) {
 		"cancel":              "photos googlephotos settings",
 		"clear_completed":     "photos googlephotos settings",
 		"retry_failed":        "photos googlephotos settings",
+		"clear_failed":        "photos googlephotos settings",
+		"clear_all":           "photos googlephotos settings",
 		"begin":               "photos googlephotos",
 		"append":              "photos googlephotos",
 		"seal":                "photos googlephotos",

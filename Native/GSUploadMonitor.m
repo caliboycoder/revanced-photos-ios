@@ -3,6 +3,9 @@
 #import "GSPhotosIntegration.h"
 #import "../Shared/IPCProtocol.h"
 
+NSNotificationName const GSUploadMonitorDidUpdateNotification =
+    @"GSUploadMonitorDidUpdateNotification";
+
 // The host observes the same durable queue through either IPC or the embedded
 // adapter. No panel, native backup request or active routing toggle is required.
 static NSObject *GSLock;
@@ -22,6 +25,7 @@ static void GSInitialize(void) {
             @"foreground" : @NO,
             @"polling" : @NO,
             @"reachable" : @NO,
+            @"uploadsRunning" : @NO,
             @"syncSignals" : @0
         } mutableCopy];
         GSQueue = dispatch_queue_create("dev.tqmane.gunshot.upload-monitor", DISPATCH_QUEUE_SERIAL);
@@ -41,14 +45,42 @@ NSDictionary *GSUploadMonitorSnapshot(void) {
 BOOL GSUploadHostForeground(void) {
     return [GSUploadMonitorSnapshot()[@"foreground"] boolValue];
 }
+BOOL GSUploadQueueActive(void) {
+    return [GSUploadMonitorSnapshot()[@"uploadsRunning"] boolValue];
+}
+static BOOL GSHasUploadsInFlight(NSDictionary *summary) {
+    if (![summary[@"conditions"][@"online"] boolValue])
+        return NO;
+    NSDictionary *profiles = summary[@"profiles"];
+    if (![profiles isKindOfClass:NSDictionary.class])
+        return NO;
+    for (NSDictionary *profile in profiles.allValues) {
+        if (![profile isKindOfClass:NSDictionary.class])
+            continue;
+        NSDictionary *states = profile[@"states"];
+        if (![states isKindOfClass:NSDictionary.class])
+            continue;
+        for (NSString *state in @[ @"preparing", @"uploading", @"committing" ])
+            if ([states[state] isKindOfClass:NSNumber.class] && [states[state] integerValue] > 0)
+                return YES;
+    }
+    return NO;
+}
+static void GSPublish(BOOL uploadsRunning) {
+    GSRecord(@{@"uploadsRunning" : @(uploadsRunning)});
+    [NSNotificationCenter.defaultCenter postNotificationName:GSUploadMonitorDidUpdateNotification
+                                                      object:nil];
+}
 
 static void GSPoll(void) {
     NSCAssert(NSThread.isMainThread, @"Upload lifecycle must run on main");
     if (!GSForeground || GSInFlight)
         return;
     NSString *identifier = [GSNativeAccountSummary()[@"identifier"] copy];
-    if (!identifier.length)
+    if (!identifier.length) {
+        GSPublish(NO);
         return;
+    }
     NSUInteger epoch = GSEpoch;
     GSInFlight = YES;
     GSRecord(@{@"polling" : @YES});
@@ -63,6 +95,7 @@ static void GSPoll(void) {
                     return;
                 BOOL identityMatched = GSNativeIdentityMatches(identifier);
                 GSRecord(@{@"identityMatched" : @(identityMatched)});
+                GSPublish(identityMatched && GSHasUploadsInFlight(summary));
                 if (!identityMatched)
                     return;
                 if (!summary)
@@ -106,5 +139,7 @@ void GSSetUploadHostForeground(BOOL foreground) {
     }
     GSForeground = foreground;
     GSRecord(@{@"foreground" : @(foreground)});
+    if (!foreground)
+        GSPublish(NO);
     GSPoll();
 }

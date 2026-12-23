@@ -20,7 +20,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash", "integrity", "live_pair", "remote_list", "remote_expand", "remote_read", "remote_fetch", "remote_progress", "remote_cancel":
+	case "album_catalog", "album_status", "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "clear_failed", "clear_all", "retry_failed", "assets", "uploaded", "backlog", "queue_stats", "recent", "problems", "remote_hash", "integrity", "live_pair", "remote_list", "remote_expand", "remote_read", "remote_fetch", "remote_progress", "remote_cancel":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "album_batch", "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -210,20 +210,16 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		}
 		return e.begin(r, role)
 	case "clear_completed":
-		next := e.state.Jobs[:0]
-		for _, j := range e.state.Jobs {
-			if j.State == "completed" || j.State == "cancelled" {
-				delete(e.jobsByID, j.ID)
-			} else {
-				next = append(next, j)
-			}
+		return nil, e.removeJobs(func(j *Job) bool { return j.State == "completed" || j.State == "cancelled" })
+	case "clear_failed":
+		return nil, e.removeJobs(func(j *Job) bool { return j.State == "failed" })
+	case "clear_all":
+		// Running uploads stop; a runner that is still stopping finds no job afterwards
+		// and leaves the state alone (execute returns when its job is gone).
+		for _, c := range e.active {
+			c()
 		}
-		if len(next) == len(e.state.Jobs) {
-			return nil, nil
-		}
-		clear(e.state.Jobs[len(next):]) // Release removed jobs held by the backing array.
-		e.state.Jobs = next
-		return nil, e.save()
+		return nil, e.removeJobs(func(*Job) bool { return true })
 	case "retry_failed":
 		changed := false
 		for _, j := range e.state.Jobs {
@@ -327,4 +323,35 @@ func (e *Engine) remoteHash(r Request) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"found": found}, nil
+}
+
+// removeJobs drops the matching jobs from the queue, the ID index and the import
+// hashes, saves the state, and only then deletes their staged files, so a failed
+// write leaves the media in place. The upload history (uploaded.go) is kept.
+func (e *Engine) removeJobs(match func(*Job) bool) error {
+	next := e.state.Jobs[:0]
+	var removed []string
+	for _, j := range e.state.Jobs {
+		if match(j) {
+			removed = append(removed, j.ID)
+		} else {
+			next = append(next, j)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	clear(e.state.Jobs[len(next):]) // Release removed jobs held by the backing array.
+	e.state.Jobs = next
+	for _, id := range removed {
+		delete(e.jobsByID, id)
+		delete(e.importHashes, id)
+	}
+	if err := e.save(); err != nil {
+		return err
+	}
+	for _, id := range removed {
+		_ = os.RemoveAll(e.jobDir(id))
+	}
+	return nil
 }
