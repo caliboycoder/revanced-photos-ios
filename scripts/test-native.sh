@@ -43,7 +43,9 @@ fi
 # Shared by both builds (LiveContainer included): the upload monitor and keep-awake.
 clang -fobjc-arc -framework Foundation -Itests/native-shims Native/GSNativeAccount.m Native/GSUploadMonitor.m Native/GSPhotosIntegration.m tests/upload_monitor.m -o .build/upload-monitor-test
 .build/upload-monitor-test
-clang -fobjc-arc -DGS_DIM_DELAY=0.05 -framework Foundation Native/GSKeepAwake.m tests/keep_awake.m -o .build/keep-awake-test
+# The dim delay leaves room for slow CI runners: the test spins the run loop in
+# fractions of it, and a 50 ms delay made it fail when a runner paused.
+clang -fobjc-arc -DGS_DIM_DELAY=0.5 -framework Foundation Native/GSKeepAwake.m tests/keep_awake.m -o .build/keep-awake-test
 .build/keep-awake-test
 
 if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then

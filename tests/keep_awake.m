@@ -37,9 +37,15 @@ static void Spin(NSTimeInterval seconds) {
 static BOOL Dimmed(void) {
     return overlayVisible && brightness == 0;
 }
-static void AssertAwake(double expectedBrightness) {
-    assert(!overlayVisible && brightness == expectedBrightness);
-}
+// A macro, so a failure names the step that failed.
+#define AssertAwake(expectedBrightness)                                                            \
+    do {                                                                                           \
+        if (overlayVisible || brightness != (expectedBrightness)) {                                \
+            NSLog(@"FAIL line %d: overlay %d, brightness %.2f", __LINE__, overlayVisible,          \
+                  brightness);                                                                     \
+            abort();                                                                               \
+        }                                                                                          \
+    } while (0)
 static void Backup(BOOL foreground, BOOL active, BOOL running) {
     GSKeepAwakeUpdate(foreground, active, running);
 }
