@@ -4,6 +4,7 @@
 #import "GSDeveloperLinks.h"
 #import "../Media/GSExporter.h"
 #import "../Media/GSBatchImport.h"
+#import "../Media/GSBatchPlan.h"
 #import "../Media/GSFileItems.h"
 #import "GSNetworkImport.h"
 #import "GSAlbumPicker.h"
@@ -78,6 +79,8 @@
 @property (nonatomic) BOOL checkingUpdate;
 @property (nonatomic, copy) NSString *tableLanguage;
 @property (nonatomic, strong) NSIndexPath *sheetSourcePath;
+// Uploads page: resumes an upload iOS stopped in the background once the app is back.
+@property (nonatomic, strong) id activeObserver;
 @end
 static NSString *GSDurationText(NSTimeInterval seconds) {
     NSDateComponentsFormatter *formatter = [NSDateComponentsFormatter new];
@@ -135,7 +138,21 @@ static const NSUInteger GSHistoryShown = 100;
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.tableView.tintColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.91 alpha:1];
     self.navigationController.navigationBar.tintColor = self.tableView.tintColor;
+    if (!self.settingsMode) {
+        __weak GSPanel *weak = self;
+        self.activeObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification *note) {
+                        [weak resumeAfterBackground];
+                    }];
+    }
     [self refresh];
+}
+- (void)dealloc {
+    if (_activeObserver)
+        [NSNotificationCenter.defaultCenter removeObserver:_activeObserver];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -507,6 +524,28 @@ static const NSUInteger GSHistoryShown = 100;
         });
     });
 }
+// Uploads page rows; Resume upload (37) appears while a stopped upload can continue.
+- (NSArray *)uploadRows {
+#if GS_JAILED
+    // Links and network servers are downloaded by the embedded core.
+    NSMutableArray *rows = [@[ @14, @20, @32, @33, @17 ] mutableCopy];
+#else
+    NSMutableArray *rows = [@[ @14, @20, @17 ] mutableCopy];
+#endif
+    if ([self stoppedBatch])
+        [rows addObject:@37];
+    [rows addObject:@18];
+    return rows;
+}
+// The stopped upload of the selected account, while nothing else is being prepared.
+- (NSDictionary *)stoppedBatch {
+    NSDictionary *stopped = GSStoppedBatch();
+    NSString *account = self.accounts[@"selected"];
+    if (!stopped || !account.length || ![stopped[@"account"] isEqual:account] ||
+        [GSBatchImportSnapshot()[@"active"] boolValue])
+        return nil;
+    return stopped;
+}
 // Settings order: Connection status, Account, Appearance, Google Photos integration,
 // Library, Upload settings, Queue management, Upload history, Updates, Diagnostics,
 // Developer. controlSections are the groups before the upload history.
@@ -518,12 +557,7 @@ static const NSUInteger GSHistoryShown = 100;
         return @[
             @{
                 @"title" : GSL(@"Uploads"),
-#if GS_JAILED
-                // Links and network servers are downloaded by the embedded core.
-                @"rows" : @[ @14, @20, @32, @33, @17, @18 ],
-#else
-                @"rows" : @[ @14, @20, @17, @18 ],
-#endif
+                @"rows" : [self uploadRows],
                 @"footer" :
                     [GSL(@"For large batches, choose an album. The photo picker is limited to "
                          @"100 items per selection.\n") stringByAppendingString:GS_QUEUED_HELP]
@@ -812,7 +846,8 @@ static const NSUInteger GSHistoryShown = 100;
             GSL(@"Network servers"),
             GSL(@"Clear failed uploads"),
             GSL(@"Clear all tasks"),
-            GSL(@"Auto-dim screen")
+            GSL(@"Auto-dim screen"),
+            GSL(@"Resume upload")
         ];
         NSArray *icons = @[
             @"photo",
@@ -851,7 +886,8 @@ static const NSUInteger GSHistoryShown = 100;
             @"server.rack",
             @"xmark.circle",
             @"trash.circle",
-            @"sun.min"
+            @"sun.min",
+            @"play.circle"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -884,6 +920,13 @@ static const NSUInteger GSHistoryShown = 100;
                 @"Failed" : GSL(@"Needs attention")
             };
             cell.detailTextLabel.text = statuses[self.albumSnapshot[@"status"]] ?: GSL(@"Loading…");
+        }
+        if (control == 37) {
+            NSDictionary *stopped = [self stoppedBatch];
+            cell.detailTextLabel.text =
+                [NSString stringWithFormat:GSL(@"%@ · %lu of %lu left"), stopped[@"title"] ?: @"",
+                                           [stopped[@"left"] unsignedLongValue],
+                                           [stopped[@"total"] unsignedLongValue]];
         }
         if (control == 18) {
             BOOL active = [GSBatchImportSnapshot()[@"active"] boolValue];
@@ -1355,8 +1398,10 @@ static const NSUInteger GSHistoryShown = 100;
                      actionWithTitle:title
                                style:UIAlertActionStyleDestructive
                              handler:^(UIAlertAction *action) {
-                                 if (all)
+                                 if (all) {
                                      GSStopBatchImport(NO);
+                                     GSDiscardStoppedBatch();
+                                 }
                                  [self request:@{@"op" : all ? @"clear_all" : @"clear_failed"}];
                              }]];
     [a addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
@@ -1483,6 +1528,10 @@ static const NSUInteger GSHistoryShown = 100;
         }
         if (control == 32 || control == 33) {
             [self chooseNetwork:control == 33];
+            return;
+        }
+        if (control == 37) {
+            [self chooseResume];
             return;
         }
         if (control == 30) {
@@ -1646,6 +1695,13 @@ static const NSUInteger GSHistoryShown = 100;
                          [state[@"queued"] unsignedLongValue], [state[@"total"] unsignedLongValue],
                          [state[@"failed"] unsignedLongValue],
                          [state[@"remaining"] unsignedLongValue]];
+    if ([state[@"skipped"] unsignedIntegerValue])
+        counts = [counts
+            stringByAppendingFormat:@"\n%@",
+                                    [NSString
+                                        stringWithFormat:GSL(@"Already uploaded or in the queue: "
+                                                             @"%lu"),
+                                                         [state[@"skipped"] unsignedLongValue]]];
     NSString *reason = state[@"stopReason"], *help = nil;
     if ([state[@"active"] boolValue] && [state[@"waiting"] boolValue])
         help = GSL(@"Waiting for uploads to catch up before preparing more, so the queue does "
@@ -1654,6 +1710,8 @@ static const NSUInteger GSHistoryShown = 100;
         help = [NSString stringWithFormat:GSL(@"Trying again to download %lu items from iCloud. "
                                               @"Keep the app open."),
                                           [state[@"retrying"] unsignedLongValue]];
+    else if ([state[@"active"] boolValue] && [state[@"stage"] isEqual:@"retrying_network"])
+        help = GSL(@"Lost the connection to the server. Trying again… Keep the app open.");
     else if ([state[@"active"] boolValue] && ([state[@"stage"] isEqual:@"fetching"] ||
                                               [state[@"stage"] isEqual:@"retrying_download"]))
         help =
@@ -1755,7 +1813,91 @@ static const NSUInteger GSHistoryShown = 100;
                                  @"iCloud downloads, then retry the selection.")];
         help = [parts componentsJoinedByString:@" "];
     }
+    // A stopped upload from a server, links or Files continues from Resume upload.
+    if (![state[@"active"] boolValue] && [state[@"resumable"] boolValue] &&
+        (reason || [state[@"failed"] unsignedIntegerValue]) && [self stoppedBatch])
+        help = [help stringByAppendingFormat:@" %@", GSL(@"Tap Resume upload to continue where it "
+                                                         @"stopped.")];
     return [NSString stringWithFormat:@"%@\n%@", counts, help];
+}
+#pragma mark - Resume upload
+- (void)chooseResume {
+    NSDictionary *stopped = [self stoppedBatch];
+    if (!stopped)
+        return;
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:GSL(@"Resume upload")
+                         message:[NSString stringWithFormat:GSL(@"%@ · %lu of %lu left"),
+                                                            stopped[@"title"],
+                                                            [stopped[@"left"] unsignedLongValue],
+                                                            [stopped[@"total"] unsignedLongValue]]
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Resume")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self resumeStoppedBatch];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Discard")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+                                                GSDiscardStoppedBatch();
+                                                [self reloadTablePreservingPosition];
+                                            }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self sheet:sheet];
+}
+// Continues the stopped upload: its items again, skipping those already uploaded or queued.
+- (void)resumeStoppedBatch {
+    if (self.busy || [GSBatchImportSnapshot()[@"active"] boolValue]) {
+        [self message:GSL(@"Wait for the operation to finish, then retry.")];
+        return;
+    }
+    if (![self stoppedBatch])
+        return;
+    self.busy = YES;
+    [self message:GSL(@"Reading the selected files…")];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *why = nil;
+        GSBatchPlan *plan = GSLoadStoppedBatch(&why);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            if (!plan) {
+                [self message:[why isEqual:@"server_removed"]
+                                  ? GSL(@"The server of this upload was removed from Network "
+                                        @"servers. Add it again and upload the folder; files "
+                                        @"already uploaded are skipped.")
+                              : [why isEqual:@"files_unavailable"]
+                                  ? GSL(@"Pixel can no longer open these files. Choose the same "
+                                        @"files or folder again in Files; files already uploaded "
+                                        @"are skipped.")
+                                  : GSL(@"Could not read the stopped upload. Choose the items "
+                                        @"again; files already uploaded are skipped.")];
+                return;
+            }
+            self.scopedURLs = plan.roots;
+            NSArray *items = plan.items;
+            [self startImportCount:items.count
+                            source:@"share"
+                            assets:NO
+                          provider:^id(NSUInteger index) {
+                              return items[index];
+                          }
+                              plan:plan];
+        });
+    });
+}
+// An upload iOS stopped when the app left the foreground continues once it is back
+// (once for each stop).
+- (void)resumeAfterBackground {
+    static NSDictionary *tried;
+    NSDictionary *batch = GSBatchImportSnapshot();
+    if (batch == tried || ![batch[@"stopReason"] isEqual:@"background_expired"] ||
+        ![batch[@"resumable"] boolValue] || self.busy || ![self stoppedBatch])
+        return;
+    tried = batch;
+    [self resumeStoppedBatch];
 }
 #pragma mark - Files (folders included)
 - (void)chooseFiles {
@@ -1840,6 +1982,10 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                 return [reply[@"live"] boolValue];
             },
             &livePhotos, &dated);
+        // Saved with the picked items, so the upload can resume after the app closes.
+        GSBatchPlan *plan = grouped.count
+                                ? [GSBatchPlan planWithItems:grouped title:GSL(@"Files") roots:urls]
+                                : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             if (!grouped.count) {
@@ -1861,7 +2007,8 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                             assets:NO
                           provider:^id(NSUInteger index) {
                               return selection[index];
-                          }];
+                          }
+                              plan:plan];
         });
     });
 }
@@ -1874,7 +2021,7 @@ static const NSUInteger GSMaxFolderFiles = 20000;
         return;
     }
     __weak GSPanel *weak = self;
-    GSRemoteUpload upload = ^(NSArray<GSRemoteItem *> *items) {
+    GSRemoteUpload upload = ^(NSArray<GSRemoteItem *> *items, NSString *title) {
         GSPanel *panel = weak;
         if (!panel || !items.count)
             return;
@@ -1887,7 +2034,8 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                          assets:NO
                        provider:^id(NSUInteger index) {
                            return selection[index];
-                       }];
+                       }
+                           plan:[GSBatchPlan planWithItems:selection title:title roots:nil]];
     };
     if (servers) {
         [self.navigationController
@@ -2061,6 +2209,14 @@ static const NSUInteger GSMaxFolderFiles = 20000;
                   source:(NSString *)source
                   assets:(BOOL)assets
                 provider:(GSBatchItemProvider)provider {
+    [self startImportCount:count source:source assets:assets provider:provider plan:nil];
+}
+// plan: the same items saved, so the batch can resume (Resume upload).
+- (void)startImportCount:(NSUInteger)count
+                  source:(NSString *)source
+                  assets:(BOOL)assets
+                provider:(GSBatchItemProvider)provider
+                    plan:(GSBatchPlan *)plan {
     if (!count || self.busy || [GSBatchImportSnapshot()[@"active"] boolValue] ||
         ![self.accounts[@"selected"] length] ||
         (GSIsGooglePhotos() && ![GSNativeAccountSummary()[@"identifier"] length])) {
@@ -2097,8 +2253,8 @@ static const NSUInteger GSMaxFolderFiles = 20000;
             task = UIBackgroundTaskInvalid;
         }
     }];
-    BOOL started = GSStartBatchImport(
-        count, source, assets, provider, account, identity,
+    BOOL started = GSStartBatchImportWithOptions(
+        count, source, assets, provider, account, identity, plan ? @{@"plan" : plan} : nil,
         ^(NSDictionary *state) {
             [weak message:[weak batchStatus:state]];
         },
@@ -2110,6 +2266,10 @@ static const NSUInteger GSMaxFolderFiles = 20000;
             release();
             weak.busy = NO;
             [weak message:[weak batchStatus:state]];
+            // iOS can suspend the app before the stop is handled; the batch then ends
+            // after the app is back.
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+                [weak resumeAfterBackground];
         });
     if (!started) {
         release();

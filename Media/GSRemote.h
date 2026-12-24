@@ -13,6 +13,8 @@
 // file's path on it ("/share/folder/IMG_1.HEIC" on SMB, "/folder/IMG_1.HEIC" on WebDAV).
 @property (nonatomic, copy) NSDictionary *server;
 @property (nonatomic, copy) NSString *path;
+// The saved server's id (GSSavedServers), so a stopped batch can resume with it.
+@property (nonatomic, copy) NSString *serverID;
 // From the folder listing, when known: the file's size and modification date.
 @property (nonatomic) long long size;
 @property (nonatomic, strong) NSDate *date;

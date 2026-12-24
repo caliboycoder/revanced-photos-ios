@@ -123,6 +123,7 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 			j.DurationMs = max(time.Now().UnixMilli()-j.StartedMs, 1)
 		}
 		e.recordUploaded(uploadedRecord{Asset: j.Asset, Completed: j.Completed, Quality: j.Quality, Account: j.Account})
+		e.recordUploadedFiles(jobFileKeys(j))
 		j.MediaKey = key
 		j.MediaKeys = appendUnique(j.MediaKeys, key)
 		for _, r := range j.Resources { // Parts committed by an earlier attempt.

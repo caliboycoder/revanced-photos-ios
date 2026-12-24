@@ -125,9 +125,11 @@ static NSArray<NSDictionary *> *GSListFolder(NSDictionary *server, NSString *pat
     }
     return entries;
 }
-static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *folder, NSDictionary *entry) {
+static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *serverID, NSString *folder,
+                                    NSDictionary *entry) {
     GSRemoteItem *item = [GSRemoteItem new];
     item.server = server;
+    item.serverID = serverID;
     item.path = GSRemoteJoin(folder, entry[@"n"]);
     item.size = [entry[@"s"] longLongValue];
     long long mod = [entry[@"m"] longLongValue];
@@ -492,7 +494,7 @@ static NSArray<NSDictionary *> *GSExpandLink(NSString *link, NSDictionary **albu
     [self dismissViewControllerAnimated:YES
                              completion:^{
                                  if (upload)
-                                     upload(items);
+                                     upload(items, GSL(@"Links"));
                              }];
 }
 @end
@@ -688,6 +690,9 @@ static const CGFloat GSThumbnailPoints = 56;
 @property (nonatomic, strong) NSMutableSet<NSString *> *shownKeys;
 @property (nonatomic, strong) NSMapTable<UITableViewCell *, NSString *> *cellKeys;
 @property (atomic, copy) NSSet<NSString *> *visibleKeys;
+// What Pixel has of this folder's files (GSFileStatesForItems), by name; nil until known.
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *states;
+@property (nonatomic) NSUInteger statesGeneration;
 @end
 @implementation GSServerBrowserController
 - (instancetype)initWithServer:(NSDictionary *)saved
@@ -713,10 +718,72 @@ static const CGFloat GSThumbnailPoints = 56;
     [self updateButtons];
     [self reload];
 }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // Back from Uploads: files queued meanwhile are shown as such.
+    if (!self.isMovingToParentViewController && !self.loading && !self.status)
+        [self loadStates];
+}
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     if (self.isMovingFromParentViewController)
         self.stopScan = YES;
+}
+// The name the Uploads screen shows for a batch from here: "NAS · /Photos/2023".
+- (NSString *)batchTitle {
+    NSString *name = self.saved[@"name"] ?: @"";
+    return [self.path isEqual:@"/"] ? name
+                                    : [NSString stringWithFormat:@"%@ · %@", name, self.path];
+}
+// Asks the queue which of this folder's files are uploaded or queued already.
+- (void)loadStates {
+    NSArray<NSDictionary *> *media = self.media;
+    if (!media.count)
+        return;
+    NSString *path = self.path;
+    NSUInteger generation = ++self.statesGeneration;
+    __weak GSServerBrowserController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
+        if (![account isKindOfClass:NSString.class] || !account.length)
+            return;
+        NSMutableArray *items = [NSMutableArray arrayWithCapacity:media.count];
+        for (NSDictionary *e in media)
+            [items addObject:GSItemForEntry(@{}, nil, path, e)];
+        NSArray<NSString *> *found = GSFileStatesForItems(items, account);
+        NSMutableDictionary *states = [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < media.count; i++)
+            states[media[i][@"n"]] = found[i];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSServerBrowserController *view = weak;
+            if (!view || view.statesGeneration != generation || view.media != media)
+                return;
+            view.states = states;
+            UITableView *table = view.tableView;
+            if (view.status || table.numberOfSections < 2)
+                return;
+            if (!view.editing) {
+                [table reloadData];
+                return;
+            }
+            // While selecting, rows are reconfigured in place so the selection stays.
+            NSMutableArray *rows = [NSMutableArray array];
+            for (NSIndexPath *p in table.indexPathsForVisibleRows)
+                if (p.section == 1)
+                    [rows addObject:p];
+            [table reconfigureRowsAtIndexPaths:rows];
+            [table headerViewForSection:1].textLabel.text = [view tableView:table
+                                                    titleForHeaderInSection:1];
+            [[table headerViewForSection:1] setNeedsLayout];
+        });
+    });
+}
+// Files of this folder Pixel has uploaded or queued already.
+- (NSUInteger)countState:(NSString *)wanted {
+    NSUInteger count = 0;
+    for (NSDictionary *e in self.media)
+        count += [self.states[e[@"n"]] isEqual:wanted];
+    return count;
 }
 - (void)updateButtons {
     UIBarButtonItem *select = [[UIBarButtonItem alloc]
@@ -806,6 +873,8 @@ static const CGFloat GSThumbnailPoints = 56;
             self.folders = folders;
             self.media = media;
             self.hidden = hidden;
+            self.states = nil;
+            [self loadStates];
             self.status = entries ? nil : GSRemoteReasonText(word);
             [self.tableView reloadData];
             [self updateButtons];
@@ -838,9 +907,19 @@ static const CGFloat GSThumbnailPoints = 56;
         return nil;
     if (section == 0)
         return self.folders.count ? GSL(@"Folders") : nil;
-    return self.media.count ? [NSString stringWithFormat:GSL(@"%lu photos and videos"),
-                                                         (unsigned long)self.media.count]
-                            : nil;
+    if (!self.media.count)
+        return nil;
+    NSUInteger uploaded = [self countState:@"uploaded"], queued = [self countState:@"queued"];
+    if (queued)
+        return [NSString stringWithFormat:GSL(@"%lu photos and videos · %lu uploaded · %lu in the "
+                                              @"queue"),
+                                          (unsigned long)self.media.count, (unsigned long)uploaded,
+                                          (unsigned long)queued];
+    if (uploaded)
+        return [NSString stringWithFormat:GSL(@"%lu photos and videos · %lu uploaded"),
+                                          (unsigned long)self.media.count, (unsigned long)uploaded];
+    return
+        [NSString stringWithFormat:GSL(@"%lu photos and videos"), (unsigned long)self.media.count];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.status || section == 0)
@@ -861,6 +940,8 @@ static const CGFloat GSThumbnailPoints = 56;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.textLabel.textColor = UIColor.labelColor;
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = nil;
+    cell.editingAccessoryView = nil;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     [self.cellKeys removeObjectForKey:cell];
     if (self.status) {
@@ -899,6 +980,35 @@ static const CGFloat GSThumbnailPoints = 56;
                              localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:mod]
                                            dateStyle:NSDateFormatterMediumStyle
                                            timeStyle:NSDateFormatterShortStyle]];
+    // Uploaded, queued or failed in Pixel: a word and a mark at the end of the row.
+    NSString *state = self.states[e[@"n"]];
+    NSString *word = nil, *symbol = nil;
+    UIColor *tint = nil;
+    if ([state isEqual:@"uploaded"]) {
+        word = GSL(@"Uploaded");
+        symbol = @"checkmark.circle.fill";
+        tint = UIColor.systemGreenColor;
+    } else if ([state isEqual:@"queued"]) {
+        word = GSL(@"In the queue");
+        symbol = @"clock";
+        tint = UIColor.secondaryLabelColor;
+    } else if ([state isEqual:@"failed"]) {
+        word = GSL(@"Failed");
+        symbol = @"exclamationmark.circle";
+        tint = UIColor.systemOrangeColor;
+    }
+    if (word) {
+        [parts addObject:word];
+        for (NSUInteger i = 0; i < 2; i++) {
+            UIImageView *mark =
+                [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol]];
+            mark.tintColor = tint;
+            if (i)
+                cell.editingAccessoryView = mark;
+            else
+                cell.accessoryView = mark;
+        }
+    }
     cell.detailTextLabel.text = [parts componentsJoinedByString:@" · "];
     return cell;
 }
@@ -973,13 +1083,13 @@ static const CGFloat GSThumbnailPoints = 56;
         [UIAlertController alertControllerWithTitle:e[@"n"]
                                             message:nil
                                      preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:GSL(@"Upload with Pixel")
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction *action) {
-                                     [self send:@[ GSItemForEntry(GSServerForCore(self.saved),
-                                                                  self.path, e) ]];
-                                 }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload with Pixel")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+                                                [self send:@[ GSItemForEntry(
+                                                               GSServerForCore(self.saved),
+                                                               self.saved[@"id"], self.path, e) ]];
+                                            }]];
     [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
@@ -999,7 +1109,7 @@ static const CGFloat GSThumbnailPoints = 56;
         return;
     if (self.editing)
         [self toggleSelect];
-    self.upload(items);
+    self.upload(items, [self batchTitle]);
 }
 - (void)showUpload:(UIBarButtonItem *)item {
     UIAlertController *sheet =
@@ -1007,6 +1117,7 @@ static const CGFloat GSThumbnailPoints = 56;
                                             message:nil
                                      preferredStyle:UIAlertControllerStyleActionSheet];
     NSDictionary *server = GSServerForCore(self.saved);
+    NSString *serverID = self.saved[@"id"];
     NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows;
     if (self.editing && selected.count)
         [sheet
@@ -1018,23 +1129,34 @@ static const CGFloat GSThumbnailPoints = 56;
                                       NSMutableArray *items = [NSMutableArray array];
                                       for (NSIndexPath *p in selected)
                                           if (p.section == 1 && p.row < (NSInteger)self.media.count)
-                                              [items addObject:GSItemForEntry(server, self.path,
+                                              [items addObject:GSItemForEntry(server, serverID,
+                                                                              self.path,
                                                                               self.media[p.row])];
                                       [self send:items];
                                   }]];
-    if (self.media.count)
-        [sheet addAction:[UIAlertAction
-                             actionWithTitle:[NSString
-                                                 stringWithFormat:GSL(@"Upload this folder's %lu "
-                                                                      @"photos and videos"),
-                                                                  (unsigned long)self.media.count]
-                                       style:UIAlertActionStyleDefault
-                                     handler:^(UIAlertAction *action) {
-                                         NSMutableArray *items = [NSMutableArray array];
-                                         for (NSDictionary *e in self.media)
-                                             [items addObject:GSItemForEntry(server, self.path, e)];
-                                         [self send:items];
-                                     }]];
+    // Files Pixel already has (uploaded or queued) are left out; the batch would skip them.
+    NSUInteger have = [self countState:@"uploaded"] + [self countState:@"queued"];
+    if (self.media.count) {
+        UIAlertAction *folder = [UIAlertAction
+            actionWithTitle:have ? [NSString
+                                       stringWithFormat:GSL(@"Upload the %lu not yet uploaded"),
+                                                        (unsigned long)(self.media.count - have)]
+                                 : [NSString stringWithFormat:GSL(@"Upload this folder's %lu "
+                                                                  @"photos and videos"),
+                                                              (unsigned long)self.media.count]
+                      style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *action) {
+                        NSMutableArray *items = [NSMutableArray array];
+                        for (NSDictionary *e in self.media) {
+                            NSString *state = self.states[e[@"n"]];
+                            if (![state isEqual:@"uploaded"] && ![state isEqual:@"queued"])
+                                [items addObject:GSItemForEntry(server, serverID, self.path, e)];
+                        }
+                        [self send:items];
+                    }];
+        folder.enabled = have < self.media.count;
+        [sheet addAction:folder];
+    }
     if (self.folders.count)
         [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload this folder and its "
                                                             @"subfolders…")
@@ -1057,6 +1179,7 @@ static const CGFloat GSThumbnailPoints = 56;
     [self updateButtons];
     self.navigationItem.prompt = GSL(@"Looking for photos and videos…");
     NSDictionary *server = GSServerForCore(self.saved);
+    NSString *serverID = self.saved[@"id"];
     NSString *root = self.path;
     __weak GSServerBrowserController *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1092,7 +1215,7 @@ static const CGFloat GSThumbnailPoints = 56;
                         if (depth < GSMaxFolderDepth)
                             [pending addObject:@[ GSRemoteJoin(folder, e[@"n"]), @(depth + 1) ]];
                     } else if (GSIsMediaFileName(e[@"n"]) && items.count < GSMaxServerFiles)
-                        [items addObject:GSItemForEntry(server, folder, e)];
+                        [items addObject:GSItemForEntry(server, serverID, folder, e)];
                 }
                 if (items.count >= GSMaxServerFiles)
                     break;
@@ -1110,6 +1233,20 @@ static const CGFloat GSThumbnailPoints = 56;
                 }
             }
         }
+        // Files Pixel already has (uploaded or queued) are left out of the upload.
+        NSMutableArray<GSRemoteItem *> *remaining = items;
+        if (!stop && items.count && !weak.stopScan) {
+            NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
+            NSArray<NSString *> *states =
+                [account isKindOfClass:NSString.class] ? GSFileStatesForItems(items, account) : nil;
+            if (states.count == items.count) {
+                remaining = [NSMutableArray array];
+                for (NSUInteger i = 0; i < items.count; i++)
+                    if (![states[i] isEqual:@"uploaded"] && ![states[i] isEqual:@"queued"])
+                        [remaining addObject:items[i]];
+            }
+        }
+        NSUInteger have = items.count - remaining.count;
         dispatch_async(dispatch_get_main_queue(), ^{
             GSServerBrowserController *view = weak;
             if (!view)
@@ -1140,17 +1277,35 @@ static const CGFloat GSThumbnailPoints = 56;
             if (items.count >= GSMaxServerFiles)
                 [message appendFormat:@" %@", GSL(@"Only the first 20,000 are uploaded; upload "
                                                   @"the rest folder by folder.")];
+            if (have && remaining.count)
+                [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"%lu are already "
+                                                                             @"uploaded or in the "
+                                                                             @"queue and are "
+                                                                             @"skipped."),
+                                                                         (unsigned long)have]];
+            else if (have)
+                [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"All %lu are already "
+                                                                             @"uploaded or in the "
+                                                                             @"queue."),
+                                                                         (unsigned long)have]];
             UIAlertController *confirm =
                 [UIAlertController alertControllerWithTitle:GSL(@"Upload with Pixel")
                                                     message:message
                                              preferredStyle:UIAlertControllerStyleAlert];
+            if (!remaining.count) {
+                [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"OK")
+                                                            style:UIAlertActionStyleCancel
+                                                          handler:nil]];
+                [view presentViewController:confirm animated:YES completion:nil];
+                return;
+            }
             [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
                                                         style:UIAlertActionStyleCancel
                                                       handler:nil]];
             [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Upload")
                                                         style:UIAlertActionStyleDefault
                                                       handler:^(UIAlertAction *action) {
-                                                          [weak send:items];
+                                                          [weak send:remaining];
                                                       }]];
             [view presentViewController:confirm animated:YES completion:nil];
         });

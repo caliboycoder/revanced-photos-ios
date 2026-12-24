@@ -71,6 +71,9 @@ type Job struct {
 	Interrupted int   `json:"interrupted,omitempty"`
 	// Reupload: imported to replace an upload Google Photos no longer has.
 	Reupload bool `json:"reupload,omitempty"`
+	// Aliases are file keys (files.go, hex) of imports of the same media under another
+	// name or date that this job absorbed; they share its state in "file_states".
+	Aliases []string `json:"aliases,omitempty"`
 }
 type State struct {
 	AlbumConfigs       map[string]*AlbumConfig `json:"albumConfigs,omitempty"`
@@ -118,6 +121,8 @@ type Request struct {
 	Ref string `json:"ref,omitempty"`
 	// Length is the most bytes remote_read returns (from Offset).
 	Length int `json:"length,omitempty"`
+	// Files are the files "file_states" asks about (files.go).
+	Files []FileRef `json:"files,omitempty"`
 }
 type Progress struct {
 	State           string

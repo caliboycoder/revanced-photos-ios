@@ -178,6 +178,12 @@ func (e *Engine) seal(j *Job) (any, error) {
 			for _, target := range j.AlbumTargets {
 				old.AlbumTargets = appendUnique(old.AlbumTargets, target)
 			}
+			// This import's files (another name or date) count as that job's.
+			if old.State == "completed" {
+				e.recordUploadedFiles(jobFileKeys(j))
+			} else {
+				addAliases(old, j)
+			}
 			e.enqueueAlbum(old)
 			j.State = "cancelled"
 			if err := e.save(); err != nil {
@@ -200,6 +206,7 @@ func (e *Engine) seal(j *Job) (any, error) {
 			for _, target := range j.AlbumTargets {
 				exhausted.AlbumTargets = appendUnique(exhausted.AlbumTargets, target)
 			}
+			addAliases(exhausted, j)
 			j.State = "cancelled"
 			if err := e.save(); err != nil {
 				return nil, err

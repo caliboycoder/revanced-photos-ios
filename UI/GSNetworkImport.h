@@ -2,9 +2,10 @@
 #import <UIKit/UIKit.h>
 #import "../Media/GSRemote.h"
 // Upload from links and from network servers (SMB, WebDAV). Both hand the chosen items
-// back to the Uploads panel, which queues them like files.
+// back to the Uploads panel, which queues them like files; title names the batch for
+// Resume upload ("Links", "NAS · /Photos").
 
-typedef void (^GSRemoteUpload)(NSArray<GSRemoteItem *> *items);
+typedef void (^GSRemoteUpload)(NSArray<GSRemoteItem *> *items, NSString *title);
 
 // A text box for pasted links. upload runs after the screen closes.
 @interface GSLinksController : UIViewController

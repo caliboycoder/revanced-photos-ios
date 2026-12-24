@@ -34,8 +34,11 @@ type Engine struct {
 	// uploaded / uploadedList: assets known to be uploaded (uploaded.go); guarded by mu.
 	uploaded     map[string]int
 	uploadedList []uploadedRecord
-	wg           sync.WaitGroup
-	fault        bool
+	// uploadedFiles: files known to be uploaded, by account, name, size and date
+	// (files.go); guarded by mu.
+	uploadedFiles map[fileKey]struct{}
+	wg            sync.WaitGroup
+	fault         bool
 	// remote: downloads from links and network servers (network.go); own lock.
 	remote remoteState
 }
@@ -105,6 +108,8 @@ func Open(root string, runner Runner) (*Engine, error) {
 	}
 	en.loadUploaded()
 	en.recordCompletedJobs()
+	en.loadUploadedFiles()
+	en.recordCompletedFiles()
 	return en, nil
 }
 func (e *Engine) jobDir(id string) string { return filepath.Join(e.root, "media", id) }

@@ -1,6 +1,6 @@
 #import "../Media/GSBatchImport.h"
+#import "../Media/GSBatchPlan.h"
 #import "../Media/GSExporter.h"
-#import "../Media/GSBatchImport.h"
 #import "../Media/GSRemote.h"
 #include <assert.h>
 #include <stdatomic.h>
@@ -18,7 +18,17 @@ static BOOL LastReupload;
 static NSArray *LastFiles;
 static NSDate *LastDate;
 static NSTimeInterval ExpectedDate = 123;
-extern NSTimeInterval GSICloudRetryDelay;
+extern NSTimeInterval GSICloudRetryDelay, GSRemoteRetryDelay;
+extern NSUInteger GSRemoteRetries, GSRemoteParallel;
+// The queue's file states ("name|size|time" -> "uploaded" / "queued"); with RecordQueued,
+// each queued file is added as "queued".
+static NSMutableDictionary<NSString *, NSString *> *KnownFiles;
+static BOOL RecordQueued;
+static NSMutableArray<NSString *> *ImportedNames; // First file of each queued item.
+static NSUInteger FileStateRequests;
+// Downloads running at once, and the most seen; requests per path or link.
+static atomic_int ActiveFetches, PeakFetches;
+static NSMutableDictionary<NSString *, NSNumber *> *FetchCounts;
 // Network downloads: url or path -> reply word ("ok", "slow", "hold", or a failure word).
 static NSDictionary<NSString *, NSString *> *RemoteBehaviour;
 static long long DownloadLimit = -1, LastMax = -2;
@@ -35,16 +45,29 @@ static NSDictionary *RemoteReply(NSDictionary *request, NSError **error) {
         atomic_store(&CancelRequested, YES);
         return @{};
     }
-    @synchronized(FetchRequests) {
-        [FetchRequests addObject:request];
-    }
     NSString *dest = request[@"dest"];
     assert([dest hasPrefix:NSTemporaryDirectory()] && [request[@"id"] length] == 36);
     LastMax = [request[@"max"] longLongValue];
     NSString *key = request[@"ref"] ?: request[@"url"] ?: request[@"path"];
+    NSUInteger attempt;
+    @synchronized(FetchRequests) {
+        [FetchRequests addObject:request];
+        attempt = [FetchCounts[key] unsignedIntegerValue];
+        FetchCounts[key] = @(attempt + 1);
+    }
     NSString *how = RemoteBehaviour[key] ?: @"ok";
+    if ([how isEqual:@"flaky"]) // The connection drops once.
+        how = attempt ? @"ok" : @"unreachable";
+    int active = atomic_fetch_add(&ActiveFetches, 1) + 1, peak = atomic_load(&PeakFetches);
+    while (active > peak && !atomic_compare_exchange_weak(&PeakFetches, &peak, active))
+        ;
     if ([how isEqual:@"slow"])
         [NSThread sleepForTimeInterval:1.2]; // Long enough for a progress poll.
+    if ([how isEqual:@"par"]) {
+        [NSThread sleepForTimeInterval:0.2];
+        how = @"ok";
+    }
+    atomic_fetch_sub(&ActiveFetches, 1);
     if ([how isEqual:@"hold"]) {
         while (!atomic_load(&CancelRequested))
             [NSThread sleepForTimeInterval:0.02];
@@ -136,6 +159,18 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
         }
         return @{@"items" : @0, @"bytes" : @0};
     }
+    if ([request[@"op"] isEqual:@"file_states"]) {
+        FileStateRequests++;
+        NSArray *files = request[@"files"];
+        assert([request[@"account"] isEqual:Account] && files.count && files.count <= 200);
+        NSMutableArray *states = [NSMutableArray array];
+        for (NSDictionary *f in files) {
+            assert([f[@"n"] length] && [f[@"s"] longLongValue] > 0 && f[@"t"]);
+            NSString *key = [NSString stringWithFormat:@"%@|%@|%@", f[@"n"], f[@"s"], f[@"t"]];
+            [states addObject:KnownFiles[key] ?: @""];
+        }
+        return @{@"states" : states};
+    }
     if ([request[@"op"] isEqual:@"album_batch"]) {
         AlbumBatchHeld = [request[@"confirm"] boolValue];
         return @{};
@@ -226,6 +261,15 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
     if (FailQueue)
         return nil;
     Queued++;
+    [ImportedNames addObject:[files[0] lastPathComponent]];
+    if (RecordQueued)
+        for (NSURL *file in files) {
+            NSNumber *size = [NSFileManager.defaultManager attributesOfItemAtPath:file.path
+                                                                            error:nil][NSFileSize];
+            KnownFiles[[NSString stringWithFormat:@"%@|%@|%lld", file.lastPathComponent, size,
+                                                  (long long)date.timeIntervalSince1970]] =
+                @"queued";
+        }
     for (NSURL *file in files)
         assert([NSFileManager.defaultManager fileExistsAtPath:file.path]);
     return @"job";
@@ -281,6 +325,44 @@ static NSDictionary *RunFiles(NSArray *items) {
     assert(done && ![done[@"active"] boolValue]);
     return done;
 }
+static NSDictionary *RunItems(NSArray *items, NSDictionary *options) {
+    __block NSDictionary *done = nil;
+    assert(GSStartBatchImportWithOptions(
+        items.count, @"share", NO,
+        ^id(NSUInteger i) {
+            return items[i];
+        },
+        @"a@example.com", @"identity-A", options, nil,
+        ^(NSDictionary *state) {
+            done = state;
+        }));
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    assert(done && ![done[@"active"] boolValue]);
+    return done;
+}
+// Starts a batch, stops it once fetches have reached count, and waits for it to end.
+static NSDictionary *RunAndStop(NSArray *items, NSDictionary *options, NSUInteger fetches) {
+    __block NSDictionary *done = nil;
+    assert(GSStartBatchImportWithOptions(
+        items.count, @"share", NO,
+        ^id(NSUInteger i) {
+            return items[i];
+        },
+        @"a@example.com", @"identity-A", options, nil,
+        ^(NSDictionary *state) {
+            done = state;
+        }));
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (FetchRequests.count < fetches && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    GSStopBatchImport(NO);
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+    assert(done && ![done[@"active"] boolValue]);
+    return done;
+}
 static NSDictionary *Run(NSArray *ids) {
     __block NSDictionary *done = nil;
     BOOL started = GSStartBatchImport(ids.count, @"picker", YES, GSPhotoIdentifierProvider(ids),
@@ -305,6 +387,19 @@ static NSDictionary *Run(NSArray *ids) {
 }
 int main(void) {
     @autoreleasepool {
+        KnownFiles = [NSMutableDictionary dictionary];
+        ImportedNames = [NSMutableArray array];
+        FetchCounts = [NSMutableDictionary dictionary];
+        NSURL *planFolder =
+            [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                       stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+        [NSFileManager.defaultManager createDirectoryAtURL:planFolder
+                               withIntermediateDirectories:YES
+                                                attributes:nil
+                                                     error:nil];
+        GSBatchPlanUseFolder(planFolder);
+        GSRemoteUseTestStorage([planFolder URLByAppendingPathComponent:@"servers.plist"]);
+        GSRemoteRetryDelay = 0.01;
         NSMutableArray *ids = [NSMutableArray array];
         for (NSUInteger i = 0; i < 2000; i++)
             [ids addObject:[NSString stringWithFormat:@"%lu", (unsigned long)i]];
@@ -524,12 +619,23 @@ int main(void) {
         ]);
         assert(Queued == before + 1 && [result[@"stopReason"] isEqual:@"remote_auth"] &&
                [result[@"remaining"] intValue] == 2 && LastMax == 1000);
-        NSDictionary *sent = FetchRequests.lastObject;
-        assert([sent[@"remote"][@"password"] isEqual:@"pw"] &&
-               [sent[@"path"] isEqual:@"/Photos/b.jpg"] && !sent[@"url"]);
+        NSDictionary *sent = nil;
+        for (NSDictionary *request in FetchRequests)
+            if ([request[@"path"] isEqual:@"/Photos/b.jpg"])
+                sent = request;
+        assert([sent[@"remote"][@"password"] isEqual:@"pw"] && !sent[@"url"]);
+        // A lost connection is tried again before the batch stops.
         RemoteBehaviour = @{@"/Photos/a.jpg" : @"unreachable"};
+        [FetchCounts removeAllObjects];
         result = RunFiles(@[ file(@"/Photos/a.jpg", 10) ]);
-        assert([result[@"stopReason"] isEqual:@"remote_unavailable"]);
+        assert([result[@"stopReason"] isEqual:@"remote_unavailable"] &&
+               [FetchCounts[@"/Photos/a.jpg"] unsignedIntegerValue] == 1 + GSRemoteRetries);
+        RemoteBehaviour = @{@"/Photos/a.jpg" : @"flaky"};
+        [FetchCounts removeAllObjects];
+        before = Queued;
+        result = RunFiles(@[ file(@"/Photos/a.jpg", 10) ]);
+        assert(Queued == before + 1 && [result[@"queued"] intValue] == 1 &&
+               ![result[@"failed"] intValue] && [FetchCounts[@"/Photos/a.jpg"] intValue] == 2);
         RemoteBehaviour = @{@"/Photos/a.jpg" : @"connection_refused"};
         result = RunFiles(@[ file(@"/Photos/a.jpg", 10), file(@"/Photos/b.jpg", 10) ]);
         assert([result[@"stopReason"] isEqual:@"remote_unavailable"] &&
@@ -547,9 +653,9 @@ int main(void) {
         ExpectedDate = 789; // From the album's listing.
         before = Queued;
         result = RunFiles(@[ albumItem(@"M1") ]);
-        sent = FetchRequests.lastObject;
-        assert(Queued == before + 1 && [sent[@"ref"] isEqual:@"M1"] &&
-               [sent[@"url"] isEqual:@"https://share.icloud.com/photos/0abcdefghijk"]);
+        NSDictionary *albumSent = FetchRequests.lastObject;
+        assert(Queued == before + 1 && [albumSent[@"ref"] isEqual:@"M1"] &&
+               [albumSent[@"url"] isEqual:@"https://share.icloud.com/photos/0abcdefghijk"]);
         assert(LastFiles.count == 2 && [[LastFiles[0] lastPathComponent] isEqual:@"M1.HEIC"] &&
                [[LastFiles[1] lastPathComponent] isEqual:@"live.MOV"]);
         result = RunFiles(@[ albumItem(@"M2"), albumItem(@"M3") ]);
@@ -584,10 +690,222 @@ int main(void) {
         while (!done && deadline.timeIntervalSinceNow > 0)
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         assert(done && atomic_load(&CancelRequested) && [done[@"stopReason"] isEqual:@"cancelled"]);
+        atomic_store(&CancelRequested, NO);
+        // Files the queue already has (uploaded or queued) are skipped before downloading.
+        // Server files say their name, size and listing date; Files items their name,
+        // size and the date they are queued with.
+        GSRemoteItem * (^server)(NSString *) = ^GSRemoteItem *(NSString *path) {
+            GSRemoteItem *item = file(path, 6); // The fake download is 6 bytes.
+            item.serverID = @"server-1";
+            return item;
+        };
+        RemoteBehaviour = @{};
+        [FetchCounts removeAllObjects];
+        KnownFiles[@"b.jpg|6|123"] = @"uploaded";
+        KnownFiles[@"c.jpg|6|123"] = @"queued";
+        KnownFiles[@"d.jpg|6|123"] = @"failed"; // In Problems: downloaded again (a retry).
+        before = Queued;
+        result = RunItems(
+            @[ server(@"/P/a.jpg"), server(@"/P/b.jpg"), server(@"/P/c.jpg"), server(@"/P/d.jpg") ],
+            nil);
+        assert(Queued == before + 2 && [result[@"queued"] intValue] == 2 &&
+               [result[@"skipped"] intValue] == 2 && [result[@"remaining"] intValue] == 0 &&
+               !FetchCounts[@"/P/b.jpg"] && !FetchCounts[@"/P/c.jpg"] &&
+               [FetchCounts[@"/P/d.jpg"] intValue] == 1);
+        NSArray * (^statesOf)(NSArray *) = ^NSArray *(NSArray *items) {
+            __block NSArray *found = nil;
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                found = GSFileStatesForItems(items, Account);
+                dispatch_semaphore_signal(done);
+            });
+            dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+            return found;
+        };
+        NSArray *states = statesOf(@[
+            server(@"/P/a.jpg"), server(@"/P/b.jpg"), server(@"/P/d.jpg"), link(@"https://a/x")
+        ]);
+        assert([states isEqual:(@[ @"", @"uploaded", @"failed", @"unknown" ])]);
+        GSRemoteItem *undated = server(@"/P/b.jpg");
+        undated.date = nil; // Not known without the listing's date: downloaded.
+        assert([statesOf(@[ undated ]) isEqual:@[ @"unknown" ]]);
+        // Many files: requests stay at 200 files or fewer (asserted by the fake).
+        NSMutableArray *lots = [NSMutableArray array];
+        for (int i = 0; i < 450; i++)
+            [lots addObject:server([NSString stringWithFormat:@"/P/%@%d.jpg",
+                                                              [@"" stringByPaddingToLength:200
+                                                                                withString:@"n"
+                                                                           startingAtIndex:0],
+                                                              i])];
+        FileStateRequests = 0;
+        assert(statesOf(lots).count == 450 && FileStateRequests >= 3);
+        NSString *folder =
+            [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager
+                  createDirectoryAtPath:[folder stringByAppendingPathComponent:@"sub"]
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:nil];
+        NSMutableArray<GSFileItem *> *drive = [NSMutableArray array];
+        for (NSString *name in @[ @"sub/one.jpg", @"two.jpg", @"three.jpg" ]) {
+            NSURL *url = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:name]];
+            assert([@"drive" writeToURL:url
+                             atomically:YES
+                               encoding:NSUTF8StringEncoding
+                                  error:nil]);
+            [NSFileManager.defaultManager
+                setAttributes:@{NSFileModificationDate : [NSDate dateWithTimeIntervalSince1970:123]}
+                 ofItemAtPath:url.path
+                        error:nil];
+            GSFileItem *item = [GSFileItem new];
+            item.files = @[ url ];
+            [drive addObject:item];
+        }
+        KnownFiles[@"two.jpg|5|123"] = @"uploaded";
+        before = Queued;
+        result = RunItems(drive, nil);
+        assert(Queued == before + 2 && [result[@"skipped"] intValue] == 1 &&
+               [[LastFiles[0] lastPathComponent] isEqual:@"three.jpg"]);
+        // Server files download a few at a time, and are queued in order.
+        NSMutableArray *many = [NSMutableArray array], *order = [NSMutableArray array];
+        NSMutableDictionary *behaviour = [NSMutableDictionary dictionary];
+        for (int i = 0; i < 8; i++) {
+            NSString *path = [NSString stringWithFormat:@"/P/par%d.jpg", i];
+            [many addObject:server(path)];
+            [order addObject:path.lastPathComponent];
+            behaviour[path] = @"par"; // Each download takes 0.2 s.
+        }
+        RemoteBehaviour = behaviour;
+        atomic_store(&PeakFetches, 0);
+        [ImportedNames removeAllObjects];
+        result = RunItems(many, nil);
+        assert([result[@"queued"] intValue] == 8 && [ImportedNames isEqual:order] &&
+               atomic_load(&PeakFetches) >= 2 &&
+               atomic_load(&PeakFetches) <= (int)GSRemoteParallel);
+        // Downloads waiting to be queued stay within the room for downloads: 25 bytes
+        // leave room for two 10-byte files at a time.
+        [many removeAllObjects];
+        for (int i = 0; i < 6; i++) {
+            GSRemoteItem *item = server([NSString stringWithFormat:@"/P/par%d.jpg", i]);
+            item.size = 10;
+            [many addObject:item];
+        }
+        DownloadLimit = 25;
+        atomic_store(&PeakFetches, 0);
+        result = RunItems(many, nil);
+        assert([result[@"queued"] intValue] == 6 && atomic_load(&PeakFetches) == 2 &&
+               LastMax == 25);
+        DownloadLimit = -1;
+        // One at a time when asked.
+        GSRemoteParallel = 1;
+        atomic_store(&PeakFetches, 0);
+        result = RunItems(@[ server(@"/P/par0.jpg"), server(@"/P/par1.jpg") ], nil);
+        assert([result[@"queued"] intValue] == 2 && atomic_load(&PeakFetches) == 1);
+        GSRemoteParallel = 3;
+        // Stopping cancels the downloads ahead and removes their files.
+        RemoteBehaviour = @{@"/P/h1.jpg" : @"hold", @"/P/h2.jpg" : @"hold"};
+        NSUInteger requestsBefore = FetchRequests.count;
+        result = RunAndStop(@[ server(@"/P/h0.jpg"), server(@"/P/h1.jpg"), server(@"/P/h2.jpg") ],
+                            nil, requestsBefore + 3);
+        atomic_store(&CancelRequested, NO);
+        assert([result[@"stopReason"] isEqual:@"cancelled"]);
+        for (NSUInteger i = requestsBefore; i < FetchRequests.count; i++)
+            assert(![NSFileManager.defaultManager fileExistsAtPath:FetchRequests[i][@"dest"]]);
+        // A stopped batch resumes where it stopped. Server files: the queue knows the
+        // queued ones; links: the saved progress does.
+        NSString *serverID =
+            GSSaveServer(@{@"kind" : @"smb", @"host" : @"nas", @"name" : @"NAS"}, @"pw");
+        assert(serverID.length && !GSStoppedBatch());
+        NSMutableArray *planned = [NSMutableArray array];
+        for (int i = 0; i < 5; i++) {
+            GSRemoteItem *item = server([NSString stringWithFormat:@"/R/r%d.jpg", i]);
+            item.serverID = serverID;
+            [planned addObject:item];
+        }
+        for (int i = 0; i < 3; i++) {
+            GSRemoteItem *item = link([NSString stringWithFormat:@"https://a/l%d.jpg", i]);
+            item.date = [NSDate dateWithTimeIntervalSince1970:123];
+            [planned addObject:item];
+        }
+        RecordQueued = YES;
+        RemoteBehaviour = @{@"https://a/l1.jpg" : @"hold"};
+        GSBatchPlan *plan = [GSBatchPlan planWithItems:planned title:@"NAS · /R" roots:nil];
+        assert(plan);
+        // Stopped while the second link downloads: 5 server files and a link are queued.
+        result = RunAndStop(planned, @{@"plan" : plan}, FetchRequests.count + 7);
+        atomic_store(&CancelRequested, NO);
+        assert([result[@"stopReason"] isEqual:@"cancelled"] && [result[@"queued"] intValue] == 6);
+        NSDictionary *stopped = GSStoppedBatch();
+        assert([stopped[@"title"] isEqual:@"NAS · /R"] && [stopped[@"account"] isEqual:Account] &&
+               [stopped[@"total"] intValue] == 8 && [stopped[@"left"] intValue] == 2);
+        NSString *why = nil;
+        GSBatchPlan *loaded = GSLoadStoppedBatch(&why);
+        assert(loaded && !why && loaded.items.count == 8 && [loaded.title isEqual:@"NAS · /R"]);
+        GSRemoteItem *first = loaded.items[0], *lastLink = loaded.items[7];
+        assert([first.path isEqual:@"/R/r0.jpg"] && [first.server[@"password"] isEqual:@"pw"] &&
+               [first.serverID isEqual:serverID] && first.size == 6 &&
+               first.date.timeIntervalSince1970 == 123 && !first.url &&
+               [lastLink.url isEqual:@"https://a/l2.jpg"] &&
+               lastLink.date.timeIntervalSince1970 == 123);
+        RemoteBehaviour = @{};
+        [FetchCounts removeAllObjects];
+        result = RunItems(loaded.items, @{@"plan" : loaded});
+        assert(![result[@"stopReason"] length] && [result[@"skipped"] intValue] == 6 &&
+               [result[@"queued"] intValue] == 2 && FetchCounts.count == 2 &&
+               [FetchCounts[@"https://a/l1.jpg"] intValue] == 1 &&
+               [FetchCounts[@"https://a/l2.jpg"] intValue] == 1);
+        assert(!GSStoppedBatch()); // Finished: nothing left to resume.
+        RecordQueued = NO;
+        // A batch with failures stays resumable; a removed server cannot resume.
+        RemoteBehaviour = @{@"https://a/gone.jpg" : @"not_found"};
+        GSRemoteItem *gone = link(@"https://a/gone.jpg");
+        plan = [GSBatchPlan planWithItems:@[ planned[0], gone ] title:@"NAS · /R" roots:nil];
+        result = RunItems(plan.items, @{@"plan" : plan});
+        assert([result[@"failed"] intValue] == 1 && [result[@"skipped"] intValue] == 1 &&
+               [GSStoppedBatch()[@"left"] intValue] == 1);
+        GSDeleteServer(serverID);
+        why = nil;
+        assert(!GSLoadStoppedBatch(&why) && [why isEqual:@"server_removed"]);
+        GSDiscardStoppedBatch();
+        assert(!GSStoppedBatch());
+        // A server file without its saved server cannot be saved.
+        assert(![GSBatchPlan planWithItems:@[ file(@"/P/x.jpg", 6) ] title:@"" roots:nil]);
+        // Files: the picked folder is saved as a bookmark, with the files inside it.
+        // The app closing right after the batch starts leaves all three to do.
+        NSURL *picked = [NSURL fileURLWithPath:folder];
+        plan = [GSBatchPlan planWithItems:drive title:@"Files" roots:@[ picked ]];
+        assert(plan && [plan beginForAccount:Account]);
+        assert([GSStoppedBatch()[@"left"] intValue] == 3);
+        loaded = GSLoadStoppedBatch(&why);
+        assert(loaded.items.count == 3);
+        for (NSUInteger i = 0; i < 3; i++) {
+            NSURL *want = [drive[i] files][0], *got = [loaded.items[i] files][0];
+            assert([got.URLByResolvingSymlinksInPath.path
+                isEqual:want.URLByResolvingSymlinksInPath.path]);
+        }
+        KnownFiles[@"three.jpg|5|123"] = @"uploaded";
+        [ImportedNames removeAllObjects];
+        result = RunItems(loaded.items, @{@"plan" : loaded});
+        for (NSURL *root in loaded.roots)
+            [root stopAccessingSecurityScopedResource];
+        assert([ImportedNames isEqual:@[ @"one.jpg" ]] && [result[@"skipped"] intValue] == 2 &&
+               !GSStoppedBatch());
+        // A folder that is gone: the items still to upload cannot be opened.
+        plan = [GSBatchPlan planWithItems:drive title:@"Files" roots:@[ picked ]];
+        assert([plan beginForAccount:Account]);
+        [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+        why = nil;
+        assert(!GSLoadStoppedBatch(&why) && [why isEqual:@"files_unavailable"]);
+        GSDiscardStoppedBatch();
+        // A file outside the picked folders cannot be saved.
+        assert(![GSBatchPlan planWithItems:drive title:@"Files" roots:@[]]);
+        [NSFileManager.defaultManager removeItemAtURL:planFolder error:nil];
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
               @"retry, private batch diagnostics, iCloud download retry and progress, "
               @"re-upload, Files items and network downloads (links, servers, stop rules, "
-              @"progress, cancel)");
+              @"progress, cancel, connection retries, parallel server downloads within the "
+              @"room), skipping uploaded or queued files, resuming stopped batches (servers, "
+              @"links, Files)");
     }
 }
