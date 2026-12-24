@@ -27,7 +27,7 @@
     return [self indexPathWithIndexes:indices length:2];
 }
 @end
-static NSUInteger opened, originalActions, dismissed, nativeInstalled;
+static NSUInteger opened, originalActions, dismissed, nativeInstalled, displayed;
 static UIViewController *lastHost;
 void GSPresentSettings(UIViewController *host) {
     opened++;
@@ -70,6 +70,7 @@ static id MainBundle(id object, SEL selector) {
     numberOfCustomItemsInSectionAtIndex:(NSUInteger)section;
 - (id)accountMenuViewController:(id)controller customItemAtIndexPath:(id)path;
 - (void)accountMenuViewController:(id)controller performActionAtIndexPath:(id)path;
+- (void)accountMenuViewController:(id)controller willDisplayCustomItemCellAtIndexPath:(id)path;
 @end
 @implementation PHSMyAccountMenuDataSource
 - (NSUInteger)numberOfCustomSectionsForAccountMenuViewController:(id)controller {
@@ -84,6 +85,11 @@ static id MainBundle(id object, SEL selector) {
 }
 - (void)accountMenuViewController:(id)controller performActionAtIndexPath:(id)path {
     originalActions++;
+}
+// As Google Photos 6.85: one entry per native section, read without a bounds check.
+- (void)accountMenuViewController:(id)controller willDisplayCustomItemCellAtIndexPath:(id)path {
+    (void)[@[ @{} ] objectAtIndex:[path section]];
+    displayed++;
 }
 @end
 // Real code walks this session's dependency chain to identify the tagged item.
@@ -143,6 +149,10 @@ int main(void) {
         assert(opened == 1 && dismissed == 1);
         [source accountMenuViewController:controller performActionAtIndexPath:other];
         assert(originalActions == 1);
+        // Showing our row never reaches the native lookup (it would throw); native rows do.
+        [source accountMenuViewController:controller willDisplayCustomItemCellAtIndexPath:own];
+        [source accountMenuViewController:controller willDisplayCustomItemCellAtIndexPath:other];
+        assert(displayed == 1);
         // A delegate wrapper / detached controller can use the active-window fallback.
         [source accountMenuViewController:[NSObject new] performActionAtIndexPath:own];
         assert(opened == 2 && lastHost == nil);
