@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,7 +60,7 @@ func validTransferID(id string) bool {
 
 func remoteOp(op string) bool {
 	switch op {
-	case "remote_list", "remote_expand", "remote_read", "remote_fetch", "remote_progress", "remote_cancel":
+	case "remote_list", "remote_expand", "remote_read", "remote_fetch", "remote_check", "remote_progress", "remote_cancel":
 		return true
 	}
 	return false
@@ -100,6 +101,11 @@ func (e *Engine) handleRemote(r Request) (any, error) {
 		return map[string]any{"data": data, "size": size}, nil
 	case "remote_fetch":
 		return e.remoteFetch(r)
+	case "remote_check":
+		if !accountExists(r.Account) {
+			return nil, errRequest
+		}
+		return e.remoteCheck(r)
 	case "remote_progress":
 		if !validTransferID(r.ID) {
 			return nil, errRequest
@@ -331,6 +337,39 @@ func (e *Engine) remoteFetch(r Request) (any, error) {
 		return nil, err
 	}
 	return info, nil
+}
+
+// remoteCheck reads a server file (nothing is stored) and asks Google Photos whether
+// r.Account's library has an item with exactly its bytes. A file found counts as
+// uploaded in file_states from then on, by the name, size and date a batch would queue
+// it with (r.Timestamp: the listing's date). remote_progress and remote_cancel follow
+// it by r.ID.
+func (e *Engine) remoteCheck(r Request) (any, error) {
+	if !validTransferID(r.ID) || r.Remote == nil || r.Account == "" {
+		return nil, errRequest
+	}
+	ctx, t, end, err := e.startTransfer(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	sum, size, err := remote.Hash(ctx, *r.Remote, r.Path, func(done, total int64) {
+		t.done.Store(done)
+		t.total.Store(total)
+	})
+	if err != nil {
+		return nil, err
+	}
+	found, err := remoteHashLookup(r.Account, sum)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		e.mu.Lock()
+		e.recordUploadedFiles([]fileKey{makeFileKey(r.Account, remote.CleanName(path.Base(r.Path)), size, r.Timestamp)})
+		e.mu.Unlock()
+	}
+	return map[string]any{"found": found, "size": size}, nil
 }
 
 // remoteErrorKind is the reason word of a remote failure, or "".

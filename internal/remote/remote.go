@@ -156,11 +156,22 @@ func finish(parent context.Context, w *watchdog, err error) error {
 	return networkError(err)
 }
 
+// sinkKey carries, in a transfer's context, a writer that receives the file instead of
+// a new file in the folder (Hash).
+type sinkKey struct{}
+
 // copyFile writes src into a new file dir/name (never overwriting) and removes it on
 // failure. max > 0 limits the size (the space the app has for it).
 func copyFile(ctx context.Context, w *watchdog, src io.Reader, dir, name string, total, max int64, progress Progress) (int64, error) {
 	if max > 0 && total > max {
 		return 0, ErrNoSpace
+	}
+	if sink, ok := ctx.Value(sinkKey{}).(io.Writer); ok {
+		written, err := copyBuffer(ctx, w, sink, src, total, max, progress)
+		if err == nil && total >= 0 && written != total {
+			err = io.ErrUnexpectedEOF // The server ended early.
+		}
+		return written, err
 	}
 	path := filepath.Join(dir, name)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

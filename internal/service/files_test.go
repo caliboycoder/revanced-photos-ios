@@ -1,13 +1,22 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/tqmane/gunshot/internal/remote"
 )
 
 const filesAccount = "a@example.com"
@@ -229,5 +238,114 @@ func TestFileStatesLargestRequest(t *testing.T) {
 	req, _ := json.Marshal(Request{Op: "file_states", Account: filesAccount, Files: files})
 	if len(req) > MaxMessage {
 		t.Fatalf("largest request is %d bytes", len(req))
+	}
+}
+
+// Check with Google for a server file: the file is read (not stored), its SHA-1 looked
+// up, and a match counts as uploaded from then on, also after a restart.
+func TestRemoteCheckRecordsFilesGoogleHas(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dav/Trip: 1.jpg", "/dav/new.jpg":
+			w.Write([]byte(strings.TrimPrefix(r.URL.Path, "/dav/")))
+		case "/dav/slow.mov":
+			w.Header().Set("Content-Length", "1000000")
+			w.Write(make([]byte, 1000))
+			w.(http.Flusher).Flush()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	old := remoteHashLookup
+	defer func() { remoteHashLookup = old }()
+	inGoogle := sha1.Sum([]byte("Trip: 1.jpg"))
+	var asked []string
+	var mu sync.Mutex
+	remoteHashLookup = func(account string, sum []byte) (bool, error) {
+		mu.Lock()
+		asked = append(asked, account)
+		mu.Unlock()
+		return bytes.Equal(sum, inGoogle[:]), nil
+	}
+	e := newEngine(t, nil)
+	srv := &remote.Server{Kind: "webdav", URL: server.URL + "/dav"}
+	check := func(id, p string) (map[string]any, error) {
+		v, err := e.remoteCheck(Request{ID: id, Remote: srv, Path: p, Account: filesAccount, Timestamp: 77})
+		if err != nil {
+			return nil, err
+		}
+		return v.(map[string]any), nil
+	}
+	found, err := check("c-1", "/Trip: 1.jpg")
+	if err != nil || found["found"] != true || found["size"] != int64(11) {
+		t.Fatalf("found: %v %v", found, err)
+	}
+	missing, err := check("c-2", "/new.jpg")
+	if err != nil || missing["found"] != false {
+		t.Fatalf("missing: %v %v", missing, err)
+	}
+	if _, err := check("c-3", "/gone.jpg"); !errors.Is(err, remote.ErrNotFound) {
+		t.Fatalf("gone: %v", err)
+	}
+	if len(asked) != 2 || asked[0] != filesAccount {
+		t.Fatalf("lookups %v", asked)
+	}
+	// The browser asks with the server's name, size and listing date.
+	got := states(t, e, FileRef{"Trip: 1.jpg", 11, 77}, FileRef{"new.jpg", 7, 77}, FileRef{"Trip: 1.jpg", 11, 78})
+	if strings.Join(got, ",") != "uploaded,," {
+		t.Fatalf("states %q", got)
+	}
+	e.Close()
+	next, err := Open(e.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := states(t, next, FileRef{"Trip: 1.jpg", 11, 77}); s[0] != "uploaded" {
+		t.Fatalf("after restart %q", s[0])
+	}
+	// Progress and cancel follow it by id; bad requests are refused.
+	done := make(chan error, 1)
+	go func() {
+		_, err := next.remoteCheck(Request{ID: "c-4", Remote: srv, Path: "/slow.mov", Account: filesAccount, Timestamp: 1})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p := call(t, next, "photos", map[string]any{"op": "remote_progress", "id": "c-4"})
+		if strings.Contains(string(p.Data), `"done":1000`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no progress: %s", p.Data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	call(t, next, "photos", map[string]any{"op": "remote_cancel", "id": "c-4"})
+	select {
+	case err := <-done:
+		if !errors.Is(err, remote.ErrCancelled) {
+			t.Fatalf("cancelled check: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel did not stop the check")
+	}
+	for _, bad := range []Request{
+		{ID: "", Remote: srv, Path: "/new.jpg", Account: filesAccount},
+		{ID: "c-5", Path: "/new.jpg", Account: filesAccount},
+		{ID: "c-6", Remote: srv, Path: "/new.jpg"},
+	} {
+		if _, err := next.remoteCheck(bad); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if r := call(t, next, "settings", map[string]any{"op": "remote_check", "id": "c-7", "remote": srv, "path": "/new.jpg", "account": "nobody@example.com"}); r.OK {
+		t.Fatal("unknown account accepted")
 	}
 }

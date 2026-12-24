@@ -2,7 +2,10 @@ package remote
 
 import (
 	"context"
+	"crypto/sha1"
 	"errors"
+	"io"
+	"os"
 	"strings"
 	"time"
 )
@@ -100,6 +103,17 @@ func Fetch(ctx context.Context, s Server, p, dir string, max int64, progress Pro
 		return Info{}, Reason(ctx, err)
 	}
 	return info, nil
+}
+
+// Hash reads a whole server file without storing it, and returns its SHA-1 (the
+// fingerprint Google Photos looks items up by) and size.
+func Hash(ctx context.Context, s Server, p string, progress Progress) ([]byte, int64, error) {
+	h := sha1.New()
+	info, err := Fetch(context.WithValue(ctx, sinkKey{}, io.Writer(h)), s, p, os.TempDir(), 0, progress)
+	if err != nil {
+		return nil, 0, err
+	}
+	return h.Sum(nil), info.Size, nil
 }
 
 // Expand lists the photos and videos of a shared album link (ErrNotAlbum for a link

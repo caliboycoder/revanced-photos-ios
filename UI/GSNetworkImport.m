@@ -3,6 +3,7 @@
 #import "../Shared/GSLocalization.h"
 #import "../Shared/IPCProtocol.h"
 #import "../Media/GSRemoteThumbnail.h"
+#import "../Native/GSKeepAwake.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -137,6 +138,136 @@ static GSRemoteItem *GSItemForEntry(NSDictionary *server, NSString *serverID, NS
         item.date = [NSDate dateWithTimeIntervalSince1970:mod];
     return item;
 }
+
+#pragma mark - Check with Google
+// Why Check with Google stopped, in words.
+static NSString *GSCheckReasonText(NSString *word) {
+    if ([word isEqual:@"operation_failed"] || [word isEqual:@"invalid_request"])
+        return GSL(@"Google Photos did not answer. Check the connection and the signed-in "
+                   @"account, then try again.");
+    return GSRemoteReasonText(word);
+}
+// Asks Google Photos whether account's library already has each server file: the file is
+// read from the server (nothing is stored or uploaded) and looked up by its exact
+// contents. Files found count as uploaded from then on, so batches skip them. Three at
+// a time; stops early on a failure every other file would share, or when cancelled()
+// says so. Blocks; off main. progress gets the counts so far (on a worker thread).
+// Returns checked, found, failed, the indexes found, and stop (the reason) if it stopped.
+static const NSUInteger GSCheckParallel = 3;
+static NSDictionary *GSCheckWithGoogle(NSArray<GSRemoteItem *> *items, NSString *account,
+                                       void (^progress)(NSDictionary *counts),
+                                       BOOL (^cancelled)(void)) {
+    NSObject *lock = [NSObject new];
+    __block NSUInteger next = 0, checked = 0, found = 0, failed = 0;
+    __block NSString *stop = nil;
+    NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
+    NSMutableSet<NSString *> *running = [NSMutableSet set];
+    // Leaving the screen cancels the files being read.
+    dispatch_queue_t watchQueue =
+        dispatch_queue_create("dev.revancedphotos.google-check", DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, watchQueue);
+    dispatch_source_set_timer(watch, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4),
+                              NSEC_PER_SEC / 4, NSEC_PER_SEC / 20);
+    dispatch_source_set_event_handler(watch, ^{
+        if (!cancelled())
+            return;
+        NSArray *ids;
+        @synchronized(lock) {
+            stop = stop ?: @"cancelled";
+            ids = running.allObjects;
+        }
+        for (NSString *transfer in ids)
+            GSRequest(@{@"op" : @"remote_cancel", @"id" : transfer}, nil);
+    });
+    dispatch_resume(watch);
+    dispatch_group_t group = dispatch_group_create();
+    for (NSUInteger worker = 0; worker < GSCheckParallel; worker++)
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            for (;;) {
+                @autoreleasepool {
+                    NSUInteger index;
+                    NSString *transfer = NSUUID.UUID.UUIDString;
+                    @synchronized(lock) {
+                        if (stop || next >= items.count)
+                            return;
+                        index = next++;
+                        [running addObject:transfer];
+                    }
+                    GSRemoteItem *item = items[index];
+                    NSError *error = nil;
+                    NSDictionary *reply = GSRequest(
+                        @{
+                            @"op" : @"remote_check",
+                            @"id" : transfer,
+                            @"remote" : item.server ?: @{},
+                            @"path" : item.path ?: @"",
+                            @"account" : account,
+                            @"timestamp" : @((long long)item.date.timeIntervalSince1970)
+                        },
+                        &error);
+                    NSString *word = error.userInfo[@"GSCoreError"];
+                    word = [word isKindOfClass:NSString.class] ? word : @"server_error";
+                    NSDictionary *counts;
+                    @synchronized(lock) {
+                        [running removeObject:transfer];
+                        if (reply) {
+                            checked++;
+                            if ([reply[@"found"] boolValue]) {
+                                found++;
+                                [indexes addIndex:index];
+                            }
+                        } else if ([word isEqual:@"cancelled"])
+                            stop = stop ?: word;
+                        else {
+                            failed++;
+                            // The server or Google refuses every file the same way.
+                            if ([@[
+                                    @"auth_failed", @"untrusted_certificate", @"unreachable",
+                                    @"connection_refused", @"operation_failed", @"invalid_request"
+                                ] containsObject:word])
+                                stop = stop ?: word;
+                        }
+                        counts =
+                            @{@"checked" : @(checked),
+                              @"found" : @(found),
+                              @"failed" : @(failed)};
+                    }
+                    if (progress)
+                        progress(counts);
+                }
+            }
+        });
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    dispatch_sync(watchQueue, ^{
+        dispatch_source_cancel(watch);
+    });
+    NSMutableDictionary *result = [@{
+        @"checked" : @(checked),
+        @"found" : @(found),
+        @"failed" : @(failed),
+        @"indexes" : [indexes copy]
+    } mutableCopy];
+    if (stop)
+        result[@"stop"] = stop;
+    return result;
+}
+static NSString *GSCheckLine(NSDictionary *counts, NSUInteger total) {
+    NSUInteger checked = [counts[@"checked"] unsignedIntegerValue],
+               found = [counts[@"found"] unsignedIntegerValue],
+               failed = [counts[@"failed"] unsignedIntegerValue];
+    return [NSString
+        stringWithFormat:GSL(@"Checked %lu of %lu · In Google Photos %lu · Not found %lu · Could "
+                             @"not check %lu"),
+                         (unsigned long)(checked + failed), (unsigned long)total,
+                         (unsigned long)found, (unsigned long)(checked - found),
+                         (unsigned long)failed];
+}
+// Cancels a running Check with Google from the main thread; read by its workers.
+@interface GSCheckToken : NSObject
+@property (atomic) BOOL cancelled;
+@end
+@implementation GSCheckToken
+@end
 
 #pragma mark - Links
 // Why a shared album link could not be read, in words.
@@ -693,6 +824,7 @@ static const CGFloat GSThumbnailPoints = 56;
 // What Pixel has of this folder's files (GSFileStatesForItems), by name; nil until known.
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *states;
 @property (nonatomic) NSUInteger statesGeneration;
+@property (nonatomic, strong) GSCheckToken *checkToken;
 @end
 @implementation GSServerBrowserController
 - (instancetype)initWithServer:(NSDictionary *)saved
@@ -726,8 +858,98 @@ static const CGFloat GSThumbnailPoints = 56;
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    if (self.isMovingFromParentViewController)
+    if (self.isMovingFromParentViewController) {
         self.stopScan = YES;
+        self.checkToken.cancelled = YES;
+    }
+}
+// Check with Google for these files (scanning meanwhile: Upload and Select wait).
+// completion gets the result unless the check was cancelled.
+- (void)checkWithGoogle:(NSArray<GSRemoteItem *> *)items
+             completion:(void (^)(NSDictionary *result))completion {
+    if (self.scanning || !items.count)
+        return;
+    self.scanning = YES;
+    [self updateButtons];
+    NSUInteger total = items.count;
+    self.navigationItem.prompt = GSCheckLine(@{}, total);
+    GSCheckToken *token = [GSCheckToken new];
+    self.checkToken = token;
+    GSKeepAwakeHold(YES); // Minutes for a large folder: the screen stays on meanwhile.
+    __weak GSServerBrowserController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
+        NSDictionary *result =
+            [account isKindOfClass:NSString.class] && account.length
+                ? GSCheckWithGoogle(
+                      items, account,
+                      ^(NSDictionary *counts) {
+                          NSString *line = GSCheckLine(counts, total);
+                          dispatch_async(dispatch_get_main_queue(), ^{
+                              if (weak.checkToken == token)
+                                  weak.navigationItem.prompt = line;
+                          });
+                      },
+                      ^BOOL {
+                          return token.cancelled;
+                      })
+                : @{@"checked" : @0,
+                    @"found" : @0,
+                    @"failed" : @0,
+                    @"stop" : @"operation_failed"};
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSKeepAwakeHold(NO);
+            GSServerBrowserController *view = weak;
+            if (!view)
+                return;
+            if (view.checkToken == token)
+                view.checkToken = nil;
+            view.scanning = NO;
+            view.navigationItem.prompt = nil;
+            [view updateButtons];
+            [view loadStates];
+            if (![result[@"stop"] isEqual:@"cancelled"])
+                completion(result);
+        });
+    });
+}
+// Before a Check with Google: what it does and how long it takes.
+- (void)confirmCheck:(NSArray<GSRemoteItem *> *)items
+          completion:(void (^)(NSDictionary *result))completion {
+    UIAlertController *confirm = [UIAlertController
+        alertControllerWithTitle:GSL(@"Check with Google")
+                         message:[NSString
+                                     stringWithFormat:GSL(@"Pixel reads each of these %lu files "
+                                                          @"from the server and looks it up in "
+                                                          @"Google Photos by its exact contents. "
+                                                          @"Nothing is uploaded. Files found count "
+                                                          @"as uploaded and are skipped. This "
+                                                          @"takes about as long as downloading "
+                                                          @"them; keep the app open."),
+                                                      (unsigned long)items.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                                style:UIAlertActionStyleCancel
+                                              handler:nil]];
+    __weak GSServerBrowserController *weak = self;
+    [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Check with Google")
+                                                style:UIAlertActionStyleDefault
+                                              handler:^(UIAlertAction *action) {
+                                                  [weak checkWithGoogle:items
+                                                             completion:completion];
+                                              }]];
+    [self presentViewController:confirm animated:YES completion:nil];
+}
+// The result of a Check with Google, with the reason when it stopped early.
+- (NSString *)checkSummary:(NSDictionary *)result total:(NSUInteger)total {
+    NSMutableString *message = [GSCheckLine(result, total) mutableCopy];
+    NSString *stop = result[@"stop"];
+    if ([stop isKindOfClass:NSString.class])
+        [message appendFormat:@"\n%@", GSCheckReasonText(stop)];
+    else if ([result[@"found"] unsignedIntegerValue])
+        [message appendFormat:@"\n%@", GSL(@"Files found in Google Photos count as uploaded and "
+                                           @"are skipped.")];
+    return message;
 }
 // The name the Uploads screen shows for a batch from here: "NAS · /Photos/2023".
 - (NSString *)batchTitle {
@@ -1157,6 +1379,27 @@ static const CGFloat GSThumbnailPoints = 56;
         folder.enabled = have < self.media.count;
         [sheet addAction:folder];
     }
+    // Files Pixel has no record of (for example after Clear completed history), or
+    // whose upload failed: Google Photos may have them already.
+    NSMutableArray<GSRemoteItem *> *unknown = [NSMutableArray array];
+    for (NSDictionary *e in self.media) {
+        NSString *state = self.states[e[@"n"]];
+        if ([state isEqual:@""] || [state isEqual:@"failed"])
+            [unknown addObject:GSItemForEntry(server, serverID, self.path, e)];
+    }
+    if (unknown.count)
+        [sheet addAction:[UIAlertAction
+                             actionWithTitle:GSL(@"Check with Google…")
+                                       style:UIAlertActionStyleDefault
+                                     handler:^(UIAlertAction *action) {
+                                         __weak GSServerBrowserController *weak = self;
+                                         [self confirmCheck:unknown
+                                                 completion:^(NSDictionary *result) {
+                                                     GSAlert(weak, GSL(@"Check with Google"),
+                                                             [weak checkSummary:result
+                                                                          total:unknown.count]);
+                                                 }];
+                                     }]];
     if (self.folders.count)
         [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Upload this folder and its "
                                                             @"subfolders…")
@@ -1234,16 +1477,20 @@ static const CGFloat GSThumbnailPoints = 56;
             }
         }
         // Files Pixel already has (uploaded or queued) are left out of the upload.
-        NSMutableArray<GSRemoteItem *> *remaining = items;
+        // Files Pixel has no record of can be checked with Google first.
+        NSMutableArray<GSRemoteItem *> *remaining = items, *checkable = [NSMutableArray array];
         if (!stop && items.count && !weak.stopScan) {
             NSString *account = GSRequest(@{@"op" : @"accounts"}, nil)[@"selected"];
             NSArray<NSString *> *states =
                 [account isKindOfClass:NSString.class] ? GSFileStatesForItems(items, account) : nil;
             if (states.count == items.count) {
                 remaining = [NSMutableArray array];
-                for (NSUInteger i = 0; i < items.count; i++)
+                for (NSUInteger i = 0; i < items.count; i++) {
                     if (![states[i] isEqual:@"uploaded"] && ![states[i] isEqual:@"queued"])
                         [remaining addObject:items[i]];
+                    if ([states[i] isEqual:@""] || [states[i] isEqual:@"failed"])
+                        [checkable addObject:items[i]];
+                }
             }
         }
         NSUInteger have = items.count - remaining.count;
@@ -1266,50 +1513,91 @@ static const CGFloat GSThumbnailPoints = 56;
                         GSL(@"No photos or videos were found in the selection."));
                 return;
             }
-            NSMutableString *message = [NSMutableString
+            NSMutableString *summary = [NSMutableString
                 stringWithFormat:GSL(@"%lu photos and videos in %lu folders."),
                                  (unsigned long)items.count, (unsigned long)folders];
             if (unreadable)
-                [message
+                [summary
                     appendFormat:@" %@", [NSString stringWithFormat:GSL(@"%lu folders could not be "
                                                                         @"read."),
                                                                     (unsigned long)unreadable]];
             if (items.count >= GSMaxServerFiles)
-                [message appendFormat:@" %@", GSL(@"Only the first 20,000 are uploaded; upload "
+                [summary appendFormat:@" %@", GSL(@"Only the first 20,000 are uploaded; upload "
                                                   @"the rest folder by folder.")];
-            if (have && remaining.count)
-                [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"%lu are already "
-                                                                             @"uploaded or in the "
-                                                                             @"queue and are "
-                                                                             @"skipped."),
-                                                                         (unsigned long)have]];
-            else if (have)
-                [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"All %lu are already "
-                                                                             @"uploaded or in the "
-                                                                             @"queue."),
-                                                                         (unsigned long)have]];
-            UIAlertController *confirm =
-                [UIAlertController alertControllerWithTitle:GSL(@"Upload with Pixel")
-                                                    message:message
-                                             preferredStyle:UIAlertControllerStyleAlert];
-            if (!remaining.count) {
-                [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"OK")
-                                                            style:UIAlertActionStyleCancel
-                                                          handler:nil]];
-                [view presentViewController:confirm animated:YES completion:nil];
-                return;
-            }
-            [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
-                                                        style:UIAlertActionStyleCancel
-                                                      handler:nil]];
-            [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Upload")
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *action) {
-                                                          [weak send:remaining];
-                                                      }]];
-            [view presentViewController:confirm animated:YES completion:nil];
+            [view confirmScan:remaining checkable:checkable have:have summary:summary];
         });
     });
+}
+// Asks before uploading what a scan found; files Pixel has no record of can be checked
+// with Google first, and the question comes back with what is left.
+- (void)confirmScan:(NSArray<GSRemoteItem *> *)remaining
+          checkable:(NSArray<GSRemoteItem *> *)checkable
+               have:(NSUInteger)have
+            summary:(NSString *)summary {
+    NSMutableString *message = [summary mutableCopy];
+    if (have && remaining.count)
+        [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"%lu are already "
+                                                                     @"uploaded or in the "
+                                                                     @"queue and are "
+                                                                     @"skipped."),
+                                                                 (unsigned long)have]];
+    else if (have)
+        [message appendFormat:@" %@", [NSString stringWithFormat:GSL(@"All %lu are already "
+                                                                     @"uploaded or in the "
+                                                                     @"queue."),
+                                                                 (unsigned long)have]];
+    UIAlertController *confirm =
+        [UIAlertController alertControllerWithTitle:GSL(@"Upload with Pixel")
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    if (!remaining.count) {
+        [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"OK")
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+        [self presentViewController:confirm animated:YES completion:nil];
+        return;
+    }
+    __weak GSServerBrowserController *weak = self;
+    if (checkable.count)
+        [confirm
+            addAction:[UIAlertAction
+                          actionWithTitle:GSL(@"Check with Google…")
+                                    style:UIAlertActionStyleDefault
+                                  handler:^(UIAlertAction *action) {
+                                      [weak
+                                          confirmCheck:checkable
+                                            completion:^(NSDictionary *result) {
+                                                NSIndexSet *found = result[@"indexes"];
+                                                NSMutableSet *inGoogle = [NSMutableSet set];
+                                                [found enumerateIndexesUsingBlock:^(NSUInteger i,
+                                                                                    BOOL *stop) {
+                                                    [inGoogle addObject:checkable[i]];
+                                                }];
+                                                NSMutableArray *left = [NSMutableArray array];
+                                                for (GSRemoteItem *item in remaining)
+                                                    if (![inGoogle containsObject:item])
+                                                        [left addObject:item];
+                                                NSString *after = [NSString
+                                                    stringWithFormat:@"%@\n\n%@", summary,
+                                                                     [weak
+                                                                         checkSummary:result
+                                                                                total:checkable
+                                                                                          .count]];
+                                                [weak confirmScan:left
+                                                        checkable:@[]
+                                                             have:have + inGoogle.count
+                                                          summary:after];
+                                            }];
+                                  }]];
+    [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                                style:UIAlertActionStyleCancel
+                                              handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:GSL(@"Upload")
+                                                style:UIAlertActionStyleDefault
+                                              handler:^(UIAlertAction *action) {
+                                                  [weak send:remaining];
+                                              }]];
+    [self presentViewController:confirm animated:YES completion:nil];
 }
 @end
 

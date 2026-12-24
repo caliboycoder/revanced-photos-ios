@@ -528,5 +528,8 @@
   "The server of this upload was removed from Network servers. Add it again and upload the folder; files already uploaded are skipped.": "The server of this upload was removed from Network servers. Add it again and upload the folder; files already uploaded are skipped.",
   "Pixel can no longer open these files. Choose the same files or folder again in Files; files already uploaded are skipped.": "Pixel can no longer open these files. Choose the same files or folder again in Files; files already uploaded are skipped.",
   "Could not read the stopped upload. Choose the items again; files already uploaded are skipped.": "Could not read the stopped upload. Choose the items again; files already uploaded are skipped.",
-  "Files": "Files"
+  "Files": "Files",
+  "Google Photos did not answer. Check the connection and the signed-in account, then try again.": "Google Photos did not answer. Check the connection and the signed-in account, then try again.",
+  "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.": "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.",
+  "Files found in Google Photos count as uploaded and are skipped.": "Files found in Google Photos count as uploaded and are skipped."
 }

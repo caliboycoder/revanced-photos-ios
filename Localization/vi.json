@@ -528,5 +528,8 @@
   "The server of this upload was removed from Network servers. Add it again and upload the folder; files already uploaded are skipped.": "Máy chủ của lần tải lên này đã bị xóa khỏi Máy chủ mạng. Hãy thêm lại máy chủ và tải lên thư mục; các tệp đã tải lên sẽ được bỏ qua.",
   "Pixel can no longer open these files. Choose the same files or folder again in Files; files already uploaded are skipped.": "Pixel không còn mở được các tệp này. Hãy chọn lại cùng tệp hoặc thư mục trong Tệp; các tệp đã tải lên sẽ được bỏ qua.",
   "Could not read the stopped upload. Choose the items again; files already uploaded are skipped.": "Không đọc được lần tải lên đã dừng. Hãy chọn lại các mục; các tệp đã tải lên sẽ được bỏ qua.",
-  "Files": "Tệp"
+  "Files": "Tệp",
+  "Google Photos did not answer. Check the connection and the signed-in account, then try again.": "Google Photos không phản hồi. Hãy kiểm tra kết nối và tài khoản đã đăng nhập, sau đó thử lại.",
+  "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.": "Pixel đọc từng tệp trong %lu tệp này từ máy chủ và tìm trong Google Photos theo đúng nội dung của tệp. Không có gì được tải lên. Các tệp tìm thấy được tính là đã tải lên và sẽ được bỏ qua. Việc này mất khoảng thời gian như khi tải chúng xuống; hãy để ứng dụng mở.",
+  "Files found in Google Photos count as uploaded and are skipped.": "Các tệp tìm thấy trong Google Photos được tính là đã tải lên và sẽ được bỏ qua."
 }

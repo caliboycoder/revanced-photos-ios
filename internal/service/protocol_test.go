@@ -35,6 +35,7 @@ func TestRolePermissions(t *testing.T) {
 		"integrity_fix":       "googlephotos settings",
 		"remote_list":         "photos googlephotos settings",
 		"remote_fetch":        "photos googlephotos settings",
+		"remote_check":        "photos googlephotos settings",
 		"remote_progress":     "photos googlephotos settings",
 		"remote_cancel":       "photos googlephotos settings",
 		"account_add":         "googlephotos settings",

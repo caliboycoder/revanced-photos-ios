@@ -528,5 +528,8 @@
   "The server of this upload was removed from Network servers. Add it again and upload the folder; files already uploaded are skipped.": "此上传的服务器已从“网络服务器”中移除。请重新添加服务器并上传该文件夹；已上传的文件会被跳过。",
   "Pixel can no longer open these files. Choose the same files or folder again in Files; files already uploaded are skipped.": "Pixel 无法再打开这些文件。请在“文件”中重新选择相同的文件或文件夹；已上传的文件会被跳过。",
   "Could not read the stopped upload. Choose the items again; files already uploaded are skipped.": "无法读取已停止的上传。请重新选择项目；已上传的文件会被跳过。",
-  "Files": "文件"
+  "Files": "文件",
+  "Google Photos did not answer. Check the connection and the signed-in account, then try again.": "Google Photos 没有响应。请检查网络连接和已登录的帐号，然后重试。",
+  "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.": "Pixel 会从服务器逐一读取这 %lu 个文件，并按完全相同的内容在 Google Photos 中查找。不会上传任何内容。找到的文件视为已上传并会被跳过。所需时间与下载它们大致相同；请保持应用打开。",
+  "Files found in Google Photos count as uploaded and are skipped.": "在 Google Photos 中找到的文件视为已上传并会被跳过。"
 }

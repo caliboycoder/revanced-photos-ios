@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"errors"
 	"os"
@@ -143,6 +144,12 @@ func TestRealServers(t *testing.T) {
 				got, _ := os.ReadFile(filepath.Join(dir, name))
 				if err != nil || n != ReadFileMax || size != int64(len(want)) || !bytes.Equal(got, want[1000:1000+ReadFileMax]) {
 					t.Fatalf("read into a file: %d bytes of %d, %v", n, size, err)
+				}
+				// Check with Google: the whole file hashed, nothing stored.
+				sum, hashed, err := Hash(ctx, s, root+"/2023/big.mp4", nil)
+				wantSum := sha1.Sum(want)
+				if err != nil || hashed != int64(len(want)) || !bytes.Equal(sum, wantSum[:]) {
+					t.Fatalf("hash: %d bytes, %v", hashed, err)
 				}
 			}
 			if _, err := Fetch(ctx, s, root+"/2023/big.mp4", t.TempDir(), 1<<20, nil); !errors.Is(err, ErrNoSpace) {
