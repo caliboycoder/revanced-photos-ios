@@ -17,6 +17,7 @@ static NSUInteger (*GSSections)(id, SEL, id);
 static NSUInteger (*GSItems)(id, SEL, id, NSUInteger);
 static id (*GSItem)(id, SEL, id, NSIndexPath *);
 static void (*GSAction)(id, SEL, id, NSIndexPath *);
+static void (*GSWillDisplay)(id, SEL, id, NSIndexPath *);
 static NSUInteger GSSection(id object, id controller) {
     return GSSections(object,
                       NSSelectorFromString(@"numberOfCustomSectionsForAccountMenuViewController:"),
@@ -50,6 +51,15 @@ static void GSMenuAction(id object, SEL selector, id controller, NSIndexPath *pa
         return;
     }
     GSPresentSettings([controller isKindOfClass:UIViewController.class] ? controller : nil);
+}
+// Google Photos 6.85 also tells its data source when a custom row appears. Its own
+// lookup reads its section table one past the end for our added section and throws
+// "index 1 beyond bounds [0 .. 0]" (indexPath:representsItem: checks section > count).
+// Our row has nothing to log, so it never reaches the native implementation.
+static void GSMenuWillDisplay(id object, SEL selector, id controller, NSIndexPath *path) {
+    if (GSOwnItem(object, controller, path))
+        return;
+    GSWillDisplay(object, selector, controller, path);
 }
 static id GSMenuGet(id object, NSString *name) {
     SEL selector = NSSelectorFromString(name);
@@ -112,6 +122,12 @@ void GSInstallAccountMenu(void) {
     GSItems = (void *)method_setImplementation(methods[1], (IMP)GSMenuItems);
     GSItem = (void *)method_setImplementation(methods[2], (IMP)GSMenuItem);
     GSAction = (void *)method_setImplementation(methods[3], (IMP)GSMenuAction);
+    // Optional (Google Photos 6.85): without it, scrolling to our row crashes there.
+    Method willDisplay = class_getInstanceMethod(
+        cls,
+        NSSelectorFromString(@"accountMenuViewController:willDisplayCustomItemCellAtIndexPath:"));
+    if (willDisplay && !strcmp(method_getTypeEncoding(willDisplay), "v32@0:8@16@24"))
+        GSWillDisplay = (void *)method_setImplementation(willDisplay, (IMP)GSMenuWillDisplay);
     // Optional pre-dismiss hook; the delegate remains a fallback for other routes.
     Class handler = NSClassFromString(@"OGLAccountMenuUIEventHandler");
     Method action = class_getInstanceMethod(
