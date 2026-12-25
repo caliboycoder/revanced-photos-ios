@@ -123,7 +123,6 @@
   "Queued uploads continue while authorization is available. Reopen Google Photos to refresh authorization when needed.": "認証が有効な間は、アプリを閉じてもキューの送信が続きます。認証の更新が必要になったら Google Photos を開いてください。",
   "Open Google Photos and reconnect to refresh authorization.": "Google Photos でアカウントを再接続して、認証を更新してください。",
   "Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep the app open until the originals are queued; the daemon then uploads while authorization is available.": "自動アップロードには Google Photos 側のバックアップもオンにしてください。画質は Pixel の設定を使用します。原本がキューに追加されるまでアプリを開いたままにしてください。その後は認証が有効な間、デーモンが送信を継続します。",
-  "For large batches, choose an album. The photo picker is limited to 100 items per selection.\n": "大量に送る場合はアルバムを選択してください。写真ピッカーは1回100件までです。\n",
   "Choose album": "アルバムを選択",
   "Stop preparing": "取込準備を停止",
   "Upload an entire album; browse folders to choose an album.": "アルバム全体をアップロードします。フォルダ内のアルバムも選べます。",
@@ -531,5 +530,11 @@
   "Files": "ファイル",
   "Google Photos did not answer. Check the connection and the signed-in account, then try again.": "Google Photos から応答がありません。接続とサインイン中のアカウントを確認して、もう一度お試しください。",
   "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.": "Pixel はこの %lu 件のファイルをそれぞれサーバーから読み込み、内容が完全に一致するものを Google Photos で探します。アップロードは行いません。見つかったファイルはアップロード済みとして扱い、スキップします。ダウンロードとほぼ同じ時間がかかるので、アプリを開いたままにしてください。",
-  "Files found in Google Photos count as uploaded and are skipped.": "Google Photos で見つかったファイルはアップロード済みとして扱い、スキップします。"
+  "Files found in Google Photos count as uploaded and are skipped.": "Google Photos で見つかったファイルはアップロード済みとして扱い、スキップします。",
+  "Select not backed up": "未バックアップを選択",
+  "Tap to select · Touch and hold to select a range": "タップで選択 · 長押しで範囲選択",
+  "%lu selected. %lu are already uploaded, in Google Photos or in the queue.": "%lu 件を選択中。そのうち %lu 件はアップロード済み、Google Photos にあり、またはキュー内です。",
+  "Choose any number of photos and videos at once, or a whole album.\n": "写真と動画は一度に何件でも選べます。アルバムごとアップロードすることもできます。\n",
+  "%lu photos and videos from Files.": "「ファイル」の写真と動画 %lu 件。",
+  "Pixel reads each of these %lu files on this iPhone and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. Keep the app open.": "Pixel はこの %lu 件のファイルをそれぞれこの iPhone 上で読み込み、内容が完全に一致するものを Google Photos で探します。アップロードは行いません。見つかったファイルはアップロード済みとして扱い、スキップします。アプリを開いたままにしてください。"
 }

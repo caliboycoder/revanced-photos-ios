@@ -1,4 +1,5 @@
 #import "GSBatchImport.h"
+#import <CommonCrypto/CommonDigest.h>
 #include <math.h>
 #import "GSBatchPlan.h"
 #import "GSExporter.h"
@@ -239,7 +240,12 @@ static NSURL *GSNewTemporaryFolder(void) {
 }
 // The files an item is queued as (name, size, and the Unix time of the date it is
 // queued with), or nil when they are not known before downloading.
+// urls (Files items only) receives the file of each entry.
+static NSArray<NSDictionary *> *GSItemFileList(id item, NSMutableArray<NSURL *> *urls);
 static NSArray<NSDictionary *> *GSItemFiles(id item) {
+    return GSItemFileList(item, nil);
+}
+static NSArray<NSDictionary *> *GSItemFileList(id item, NSMutableArray<NSURL *> *found) {
     if ([item isKindOfClass:GSRemoteItem.class]) {
         GSRemoteItem *remote = item;
         NSString *name = remote.path.lastPathComponent;
@@ -258,6 +264,7 @@ static NSArray<NSDictionary *> *GSItemFiles(id item) {
         return nil;
     NSDate *date = group.date;
     NSMutableArray *files = [NSMutableArray array];
+    NSMutableArray<NSURL *> *kept = [NSMutableArray array];
     for (NSURL *url in urls) {
         if (![url isKindOfClass:NSURL.class])
             return nil;
@@ -270,11 +277,14 @@ static NSArray<NSDictionary *> *GSItemFiles(id item) {
             return nil;
         date = date ?: attr[NSFileModificationDate];
         long long size = [attr[NSFileSize] longLongValue];
-        if (size > 0) // Empty parts are left out when queued.
+        if (size > 0) { // Empty parts are left out when queued.
             [files addObject:@{@"n" : url.lastPathComponent ?: @"", @"s" : @(size)}];
+            [kept addObject:url];
+        }
     }
     if (!files.count || !date)
         return nil;
+    [found addObjectsFromArray:kept];
     long long time = (long long)date.timeIntervalSince1970;
     NSMutableArray *dated = [NSMutableArray arrayWithCapacity:files.count];
     for (NSDictionary *file in files) {
@@ -348,6 +358,135 @@ NSArray<NSString *> *GSFileStatesForItems(NSArray *items, NSString *account) {
     for (NSUInteger i = 0; i < items.count; i++)
         if (expected[i].count && found[i].count == expected[i].count)
             result[i] = GSCombinedState(found[i]);
+    return result;
+}
+// The SHA-1 of a file on this iPhone (hex), read in pieces; nil when it cannot be read,
+// is not size bytes long (it changed) or cancelled() says so.
+static NSString *GSFileSHA1(NSURL *url, long long size, BOOL (^cancelled)(void)) {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+    CC_SHA1_CTX context;
+    CC_SHA1_Init(&context);
+    long long total = 0;
+    BOOL ok = file != nil, more = ok;
+    while (more) {
+        @autoreleasepool {
+            NSData *piece = cancelled() ? nil : [file readDataUpToLength:1 << 20 error:nil];
+            if (!piece)
+                ok = NO;
+            else if (piece.length) {
+                CC_SHA1_Update(&context, piece.bytes, (CC_LONG)piece.length);
+                total += (long long)piece.length;
+            }
+            more = ok && piece.length > 0;
+        }
+    }
+    [file closeAndReturnError:nil];
+    if (scoped)
+        [url stopAccessingSecurityScopedResource];
+    if (!ok || total != size)
+        return nil;
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+NSUInteger GSCheckFilesParallel = 3;
+NSDictionary *GSCheckFilesWithGoogle(NSArray *items, NSString *account,
+                                     void (^progress)(NSDictionary *counts),
+                                     BOOL (^cancelled)(void)) {
+    NSObject *lock = [NSObject new];
+    __block NSUInteger next = 0, checked = 0, found = 0, failed = 0;
+    __block NSString *stop = nil;
+    NSMutableIndexSet *indexes = [NSMutableIndexSet indexSet];
+    BOOL (^stopped)(void) = ^BOOL {
+        @synchronized(lock) {
+            if (!stop && cancelled())
+                stop = @"cancelled";
+            return stop != nil;
+        }
+    };
+    dispatch_group_t group = dispatch_group_create();
+    for (NSUInteger worker = 0; worker < MAX(GSCheckFilesParallel, (NSUInteger)1); worker++)
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            for (;;) {
+                @autoreleasepool {
+                    NSUInteger index;
+                    @synchronized(lock) {
+                        if (stop || next >= items.count)
+                            return;
+                        index = next++;
+                    }
+                    if (stopped())
+                        return;
+                    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+                    NSArray<NSDictionary *> *refs =
+                        account.length ? GSItemFileList(items[index], urls) : nil;
+                    // Found only when Google has every file of the item (both parts of
+                    // a Live Photo); each file found is recorded on its own.
+                    NSUInteger have = 0;
+                    BOOL readable = refs.count > 0 && urls.count == refs.count;
+                    NSString *word = nil;
+                    for (NSUInteger i = 0; readable && !word && i < refs.count; i++) {
+                        NSString *hash =
+                            GSFileSHA1(urls[i], [refs[i][@"s"] longLongValue], stopped);
+                        if (!hash) {
+                            readable = NO;
+                            break;
+                        }
+                        NSError *error = nil;
+                        NSDictionary *reply = GSRequest(
+                            @{
+                                @"op" : @"remote_hash",
+                                @"hash" : hash,
+                                @"account" : account,
+                                @"files" : @[ refs[i] ]
+                            },
+                            &error);
+                        if (!reply) {
+                            word = error.userInfo[@"GSCoreError"];
+                            word = [word isKindOfClass:NSString.class] ? word : @"operation_failed";
+                        } else if ([reply[@"found"] boolValue])
+                            have++;
+                    }
+                    NSDictionary *counts;
+                    @synchronized(lock) {
+                        if (stop && (!readable || word)) {
+                            // Cut short by the stop: not counted.
+                        } else if (!readable || word) {
+                            failed++;
+                            // Google refuses every file the same way.
+                            if ([@[ @"operation_failed", @"invalid_request", @"auth_failed" ]
+                                    containsObject:word ?: @""])
+                                stop = word;
+                        } else {
+                            checked++;
+                            if (have == refs.count) {
+                                found++;
+                                [indexes addIndex:index];
+                            }
+                        }
+                        counts =
+                            @{@"checked" : @(checked),
+                              @"found" : @(found),
+                              @"failed" : @(failed)};
+                    }
+                    if (progress)
+                        progress(counts);
+                }
+            }
+        });
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    NSMutableDictionary *result = [@{
+        @"checked" : @(checked),
+        @"found" : @(found),
+        @"failed" : @(failed),
+        @"indexes" : [indexes copy]
+    } mutableCopy];
+    if (stop)
+        result[@"stop"] = stop;
     return result;
 }
 // A server file downloading ahead of the item being queued.

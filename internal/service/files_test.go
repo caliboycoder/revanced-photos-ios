@@ -349,3 +349,40 @@ func TestRemoteCheckRecordsFilesGoogleHas(t *testing.T) {
 		t.Fatal("unknown account accepted")
 	}
 }
+
+// Check with Google for a file from Files: the app hashes it and sends its name, size
+// and date with the hash; a match counts as uploaded from then on.
+func TestHashLookupRecordsFilesGoogleHas(t *testing.T) {
+	old := remoteHashLookup
+	defer func() { remoteHashLookup = old }()
+	inGoogle := sha1.Sum([]byte("drive photo"))
+	remoteHashLookup = func(account string, sum []byte) (bool, error) {
+		if account != filesAccount {
+			t.Fatalf("account %q", account)
+		}
+		return bytes.Equal(sum, inGoogle[:]), nil
+	}
+	e := newEngine(t, nil)
+	v, err := e.hashLookup(filesAccount, inGoogle[:], []FileRef{{"IMG_1.HEIC", 11, 300}})
+	if err != nil || v.(map[string]any)["found"] != true {
+		t.Fatalf("found: %v %v", v, err)
+	}
+	other := sha1.Sum([]byte("new"))
+	if v, _ := e.hashLookup(filesAccount, other[:], []FileRef{{"IMG_2.HEIC", 3, 300}}); v.(map[string]any)["found"] != false {
+		t.Fatalf("missing: %v", v)
+	}
+	if v, _ := e.hashLookup(filesAccount, inGoogle[:], nil); v.(map[string]any)["found"] != true {
+		t.Fatal("without files")
+	}
+	got := states(t, e, FileRef{"IMG_1.HEIC", 11, 300}, FileRef{"IMG_2.HEIC", 3, 300})
+	if strings.Join(got, ",") != "uploaded," {
+		t.Fatalf("states %q", got)
+	}
+	// Bad file descriptions are refused before anything is asked.
+	hash := fmt.Sprintf("%x", inGoogle)
+	for _, files := range [][]FileRef{{{"a.jpg", 1, 1}, {"b.jpg", 1, 1}}, {{"", 1, 1}}, {{"a.jpg", 0, 1}}} {
+		if _, err := e.remoteHash(Request{Hash: hash, Account: filesAccount, Files: files}); err == nil {
+			t.Fatalf("accepted %+v", files)
+		}
+	}
+}

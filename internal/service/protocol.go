@@ -305,9 +305,14 @@ func (e *Engine) assetPage(cursor int) (any, error) {
 }
 
 // remoteHash checks one SHA-1 against the selected (or given) account's library.
+// With r.Files (one file: the one that has this SHA-1, as name, size and date), a file
+// found counts as uploaded in file_states from then on (Check with Google for Files).
 func (e *Engine) remoteHash(r Request) (any, error) {
 	sum, err := hex.DecodeString(r.Hash)
-	if err != nil || len(sum) != 20 {
+	if err != nil || len(sum) != 20 || len(r.Files) > 1 {
+		return nil, errRequest
+	}
+	if len(r.Files) == 1 && (r.Files[0].Name == "" || len(r.Files[0].Name) > 1024 || r.Files[0].Size <= 0) {
 		return nil, errRequest
 	}
 	account := r.Account
@@ -323,9 +328,25 @@ func (e *Engine) remoteHash(r Request) (any, error) {
 	if account == "" || !accountExists(account) {
 		return nil, errRequest
 	}
+	return e.hashLookup(account, sum, r.Files)
+}
+
+// hashLookup asks Google whether account's library has an item with this SHA-1, and
+// records files (validated by remoteHash) as uploaded when it does. It must not hold the
+// engine lock during the lookup.
+func (e *Engine) hashLookup(account string, sum []byte, files []FileRef) (any, error) {
 	found, err := remoteHashLookup(account, sum)
 	if err != nil {
 		return nil, err
+	}
+	if found && len(files) > 0 {
+		keys := make([]fileKey, 0, len(files))
+		for _, f := range files {
+			keys = append(keys, makeFileKey(account, f.Name, f.Size, f.Time))
+		}
+		e.mu.Lock()
+		e.recordUploadedFiles(keys)
+		e.mu.Unlock()
 	}
 	return map[string]any{"found": found}, nil
 }

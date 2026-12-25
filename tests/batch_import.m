@@ -2,6 +2,7 @@
 #import "../Media/GSBatchPlan.h"
 #import "../Media/GSExporter.h"
 #import "../Media/GSRemote.h"
+#import <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include <stdatomic.h>
 
@@ -29,6 +30,22 @@ static NSUInteger FileStateRequests;
 // Downloads running at once, and the most seen; requests per path or link.
 static atomic_int ActiveFetches, PeakFetches;
 static NSMutableDictionary<NSString *, NSNumber *> *FetchCounts;
+// Check with Google for Files: SHA-1s Google has, file keys recorded as uploaded, and a
+// reason word every lookup fails with.
+static NSSet<NSString *> *GoogleHashes;
+static NSMutableSet<NSString *> *RecordedByHash;
+static NSString *HashFailure;
+static atomic_int HashRequests;
+extern NSUInteger GSCheckFilesParallel;
+static NSString *SHA1Hex(NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString string];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
 // Network downloads: url or path -> reply word ("ok", "slow", "hold", or a failure word).
 static NSDictionary<NSString *, NSString *> *RemoteBehaviour;
 static long long DownloadLimit = -1, LastMax = -2;
@@ -170,6 +187,28 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
             [states addObject:KnownFiles[key] ?: @""];
         }
         return @{@"states" : states};
+    }
+    if ([request[@"op"] isEqual:@"remote_hash"]) {
+        NSArray *files = request[@"files"];
+        assert([request[@"account"] isEqual:Account] && [request[@"hash"] length] == 40 &&
+               files.count == 1 && [files[0][@"n"] length] && [files[0][@"s"] longLongValue] > 0 &&
+               files[0][@"t"]);
+        atomic_fetch_add(&HashRequests, 1);
+        if (HashFailure) {
+            if (error)
+                *error = [NSError errorWithDomain:@"Gunshot"
+                                             code:1
+                                         userInfo:@{@"GSCoreError" : HashFailure}];
+            return nil;
+        }
+        BOOL found = [GoogleHashes containsObject:request[@"hash"]];
+        if (found)
+            @synchronized(RecordedByHash) {
+                [RecordedByHash
+                    addObject:[NSString stringWithFormat:@"%@|%@|%@", files[0][@"n"],
+                                                         files[0][@"s"], files[0][@"t"]]];
+            }
+        return @{@"found" : @(found)};
     }
     if ([request[@"op"] isEqual:@"album_batch"]) {
         AlbumBatchHeld = [request[@"confirm"] boolValue];
@@ -899,6 +938,101 @@ int main(void) {
         GSDiscardStoppedBatch();
         // A file outside the picked folders cannot be saved.
         assert(![GSBatchPlan planWithItems:drive title:@"Files" roots:@[]]);
+        // Check with Google for Files: each file is read here and looked up by its SHA-1;
+        // an item is found when Google has all its files, and each file found is recorded.
+        NSString *checkFolder =
+            [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager createDirectoryAtPath:checkFolder
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        NSURL * (^write)(NSString *, NSString *) = ^NSURL *(NSString *name, NSString *text) {
+            NSURL *url = [NSURL fileURLWithPath:[checkFolder stringByAppendingPathComponent:name]];
+            assert([text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+            [NSFileManager.defaultManager
+                setAttributes:@{NSFileModificationDate : [NSDate dateWithTimeIntervalSince1970:300]}
+                 ofItemAtPath:url.path
+                        error:nil];
+            return url;
+        };
+        GSFileItem * (^fileItem)(NSArray *, NSDate *) = ^GSFileItem *(NSArray *urls, NSDate *date) {
+            GSFileItem *item = [GSFileItem new];
+            item.files = urls;
+            item.date = date;
+            return item;
+        };
+        NSArray *checkItems = @[
+            fileItem(@[ write(@"a.jpg", @"alpha") ], nil),
+            fileItem(@[ write(@"b.jpg", @"bravo") ], nil),
+            fileItem(@[ write(@"c.HEIC", @"c1"), write(@"c.MOV", @"c2") ],
+                     [NSDate dateWithTimeIntervalSince1970:500.6]),
+            fileItem(@[ write(@"d.HEIC", @"d1"), write(@"d.MOV", @"d2") ], nil),
+            fileItem(@[ write(@"e.jpg", @"") ], nil), // Empty: nothing to check.
+            fileItem(@[ [NSURL fileURLWithPath:[checkFolder
+                                                   stringByAppendingPathComponent:@"gone.jpg"]] ],
+                     nil)
+        ];
+        GoogleHashes = [NSSet setWithArray:@[
+            SHA1Hex(@"alpha"), SHA1Hex(@"c1"), SHA1Hex(@"c2"), SHA1Hex(@"d1") // Not d2.
+        ]];
+        RecordedByHash = [NSMutableSet set];
+        NSDictionary * (^checkFiles)(NSArray *, BOOL (^)(void)) =
+            ^NSDictionary *(NSArray *items, BOOL (^cancelled)(void)) {
+                __block NSDictionary *found = nil;
+                __block NSUInteger reports = 0;
+                dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    found = GSCheckFilesWithGoogle(
+                        items, Account,
+                        ^(NSDictionary *counts) {
+                            @synchronized(RecordedByHash) {
+                                reports++;
+                            }
+                        },
+                        cancelled ?: ^BOOL {
+                            return NO;
+                        });
+                    dispatch_semaphore_signal(finished);
+                });
+                assert(!dispatch_semaphore_wait(
+                    finished, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)));
+                assert(reports <= items.count);
+                return found;
+            };
+        result = checkFiles(checkItems, nil);
+        NSIndexSet *foundItems = result[@"indexes"];
+        assert([result[@"checked"] intValue] == 4 && [result[@"found"] intValue] == 2 &&
+               [result[@"failed"] intValue] == 2 && !result[@"stop"] && foundItems.count == 2 &&
+               [foundItems containsIndex:0] && [foundItems containsIndex:2]);
+        // Recorded with the name, size and date a batch queues them with (the item's date,
+        // else the first file's), and only the files Google has.
+        assert([RecordedByHash isEqual:([NSSet setWithArray:@[
+                                   @"a.jpg|5|300", @"c.HEIC|2|500", @"c.MOV|2|500", @"d.HEIC|2|300"
+                               ]])]);
+        // Google refusing every lookup stops the check early.
+        HashFailure = @"operation_failed";
+        NSMutableArray *repeated = [NSMutableArray array];
+        for (int i = 0; i < 30; i++)
+            [repeated addObject:checkItems[0]];
+        atomic_store(&HashRequests, 0);
+        result = checkFiles(repeated, nil);
+        assert([result[@"stop"] isEqual:@"operation_failed"] &&
+               atomic_load(&HashRequests) <= (int)GSCheckFilesParallel &&
+               [result[@"failed"] intValue] >= 1 && ![result[@"checked"] intValue]);
+        HashFailure = nil;
+        // Cancelled: stops without counting what it cut short.
+        atomic_store(&HashRequests, 0);
+        result = checkFiles(repeated, ^BOOL {
+            return YES;
+        });
+        assert([result[@"stop"] isEqual:@"cancelled"] && ![result[@"checked"] intValue] &&
+               ![result[@"failed"] intValue] && atomic_load(&HashRequests) == 0);
+        // No account: nothing can be checked.
+        result = GSCheckFilesWithGoogle(@[], Account, nil, ^BOOL {
+            return NO;
+        });
+        assert(![result[@"checked"] intValue] && !result[@"stop"]);
+        [NSFileManager.defaultManager removeItemAtPath:checkFolder error:nil];
         [NSFileManager.defaultManager removeItemAtURL:planFolder error:nil];
         NSLog(@"PASS 2000 selections, bounded PhotoKit pages, missing IDs, individual export "
               @"failure, Live Photo resources, account switch, cancellation, queue/IPC failure, "
@@ -906,6 +1040,6 @@ int main(void) {
               @"re-upload, Files items and network downloads (links, servers, stop rules, "
               @"progress, cancel, connection retries, parallel server downloads within the "
               @"room), skipping uploaded or queued files, resuming stopped batches (servers, "
-              @"links, Files)");
+              @"links, Files), Check with Google for Files");
     }
 }

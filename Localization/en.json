@@ -123,7 +123,6 @@
   "Queued uploads continue while authorization is available. Reopen Google Photos to refresh authorization when needed.": "Queued uploads continue while authorization is available. Reopen Google Photos to refresh authorization when needed.",
   "Open Google Photos and reconnect to refresh authorization.": "Open Google Photos and reconnect to refresh authorization.",
   "Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep the app open until the originals are queued; the daemon then uploads while authorization is available.": "Enable Google Photos backup for automatic uploads. Pixel controls the quality. Keep the app open until the originals are queued; the daemon then uploads while authorization is available.",
-  "For large batches, choose an album. The photo picker is limited to 100 items per selection.\n": "For large batches, choose an album. The photo picker is limited to 100 items per selection.\n",
   "Choose album": "Choose album",
   "Stop preparing": "Stop preparing",
   "Upload an entire album; browse folders to choose an album.": "Upload an entire album; browse folders to choose an album.",
@@ -531,5 +530,11 @@
   "Files": "Files",
   "Google Photos did not answer. Check the connection and the signed-in account, then try again.": "Google Photos did not answer. Check the connection and the signed-in account, then try again.",
   "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.": "Pixel reads each of these %lu files from the server and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. This takes about as long as downloading them; keep the app open.",
-  "Files found in Google Photos count as uploaded and are skipped.": "Files found in Google Photos count as uploaded and are skipped."
+  "Files found in Google Photos count as uploaded and are skipped.": "Files found in Google Photos count as uploaded and are skipped.",
+  "Select not backed up": "Select not backed up",
+  "Tap to select · Touch and hold to select a range": "Tap to select · Touch and hold to select a range",
+  "%lu selected. %lu are already uploaded, in Google Photos or in the queue.": "%lu selected. %lu are already uploaded, in Google Photos or in the queue.",
+  "Choose any number of photos and videos at once, or a whole album.\n": "Choose any number of photos and videos at once, or a whole album.\n",
+  "%lu photos and videos from Files.": "%lu photos and videos from Files.",
+  "Pixel reads each of these %lu files on this iPhone and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. Keep the app open.": "Pixel reads each of these %lu files on this iPhone and looks it up in Google Photos by its exact contents. Nothing is uploaded. Files found count as uploaded and are skipped. Keep the app open."
 }

@@ -2471,6 +2471,502 @@ static void GSAskToCheck(UIViewController *controller, void (^start)(BOOL allowN
 }
 @end
 
+#pragma mark - Choose photos and videos
+// One photo or video of the picker grid: thumbnail, selection mark, Pixel status badge,
+// and a video's length.
+@interface GSPhotoCell : UICollectionViewCell
+@property (nonatomic, strong) UIImageView *picture, *mark, *badge;
+@property (nonatomic, strong) UILabel *length;
+@property (nonatomic, strong) UIView *shade;
+@property (nonatomic, copy) NSString *assetID;
+@property (nonatomic) PHImageRequestID request;
+@property (nonatomic, weak) PHImageManager *manager;
+@end
+@implementation GSPhotoCell
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.contentView.backgroundColor = UIColor.secondarySystemFillColor;
+        self.contentView.clipsToBounds = YES;
+        _picture = [UIImageView new];
+        _picture.contentMode = UIViewContentModeScaleAspectFill;
+        _picture.clipsToBounds = YES;
+        _shade = [UIView new];
+        _shade.backgroundColor = [UIColor colorWithWhite:1 alpha:0.3];
+        _mark = [UIImageView new];
+        _badge = [UIImageView new];
+        _length = [UILabel new];
+        _length.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold];
+        _length.textColor = UIColor.whiteColor;
+        _length.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
+        _length.shadowOffset = CGSizeMake(0, 1);
+        for (UIView *view in @[ _picture, _shade, _length, _badge, _mark ])
+            [self.contentView addSubview:view];
+        _request = PHInvalidImageRequestID;
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.contentView.bounds;
+    self.picture.frame = bounds;
+    self.shade.frame = bounds;
+    self.mark.frame = CGRectMake(CGRectGetMaxX(bounds) - 26, 4, 22, 22);
+    self.badge.frame = CGRectMake(CGRectGetMaxX(bounds) - 21, CGRectGetMaxY(bounds) - 21, 17, 17);
+    self.length.frame = CGRectMake(5, CGRectGetMaxY(bounds) - 18, bounds.size.width - 30, 14);
+}
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    if (self.request != PHInvalidImageRequestID)
+        [self.manager cancelImageRequest:self.request];
+    self.request = PHInvalidImageRequestID;
+    self.assetID = nil;
+    self.picture.image = nil;
+}
+@end
+
+// Uploads, queued and checked items are already in Google Photos (or about to be).
+static BOOL GSStatusHasCopy(GSLibraryStatus status) {
+    return status == GSLibraryStatusUploaded || status == GSLibraryStatusVerified ||
+           status == GSLibraryStatusQueued;
+}
+static NSString *GSVideoLength(NSTimeInterval seconds) {
+    long total = lround(MAX(seconds, 0));
+    return total >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", total / 3600,
+                                                      total / 60 % 60, total % 60]
+                         : [NSString stringWithFormat:@"%ld:%02ld", total / 60, total % 60];
+}
+
+@interface GSPhotoPickerController () <UICollectionViewDelegateFlowLayout>
+@property (nonatomic, copy) void (^upload)(PHFetchResult<PHAsset *> *, NSArray<NSNumber *> *);
+@property (nonatomic, strong) PHFetchResult<PHAsset *> *library;
+@property (nonatomic, strong) NSMutableIndexSet *chosen;
+// One GSLibraryStatus per item (bytes), filled in from the history; nil until loaded.
+@property (nonatomic, strong) NSData *statuses;
+@property (nonatomic, strong) PHCachingImageManager *images;
+@property (nonatomic) NSUInteger anchor; // The last item tapped, for a range.
+// The item a touch and hold just selected: its release must not toggle it again.
+@property (nonatomic) NSUInteger heldIndex;
+@property (nonatomic) NSTimeInterval heldAt;
+@property (nonatomic) BOOL checking;
+@property (nonatomic) NSUInteger statusGeneration;
+@property (atomic) BOOL stopRequested;
+@property (nonatomic, copy) NSString *progressLine;
+@property (nonatomic, strong) UIBarButtonItem *selectItem, *checkItem, *uploadItem;
+@end
+
+@implementation GSPhotoPickerController
+- (instancetype)initWithUpload:(void (^)(PHFetchResult<PHAsset *> *library,
+                                         NSArray<NSNumber *> *indexes))upload {
+    UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
+    layout.minimumInteritemSpacing = 2;
+    layout.minimumLineSpacing = 2;
+    if ((self = [super initWithCollectionViewLayout:layout])) {
+        _upload = [upload copy];
+        _chosen = [NSMutableIndexSet indexSet];
+        _anchor = NSNotFound;
+        _heldIndex = NSNotFound;
+        _images = [PHCachingImageManager new];
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = GSL(@"Choose photos and videos");
+    self.collectionView.backgroundColor = UIColor.systemBackgroundColor;
+    self.collectionView.alwaysBounceVertical = YES;
+    [self.collectionView registerClass:GSPhotoCell.class forCellWithReuseIdentifier:@"photo"];
+    UILongPressGestureRecognizer *range =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectRange:)];
+    [self.collectionView addGestureRecognizer:range];
+    self.selectItem = [[UIBarButtonItem alloc] initWithTitle:GSL(@"Select") menu:nil];
+    self.navigationItem.rightBarButtonItem = self.selectItem;
+    self.checkItem = [[UIBarButtonItem alloc] initWithTitle:GSL(@"Check with Google…")
+                                                      style:UIBarButtonItemStylePlain
+                                                     target:self
+                                                     action:@selector(check)];
+    self.uploadItem = [[UIBarButtonItem alloc] initWithTitle:GSL(@"Upload")
+                                                       style:UIBarButtonItemStyleDone
+                                                      target:self
+                                                      action:@selector(confirmUpload)];
+    self.toolbarItems = @[
+        self.checkItem,
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                      target:nil
+                                                      action:nil],
+        self.uploadItem
+    ];
+    self.library = GSFetchLibrary();
+    [self updateButtons];
+    [self loadStatuses];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setToolbarHidden:NO animated:animated];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.navigationController setToolbarHidden:YES animated:animated];
+    if (self.isMovingFromParentViewController)
+        self.stopRequested = YES;
+}
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [self.collectionViewLayout invalidateLayout];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets insets = self.collectionView.adjustedContentInset;
+    CGFloat width = self.collectionView.bounds.size.width - insets.left - insets.right;
+    UICollectionViewFlowLayout *layout = (UICollectionViewFlowLayout *)self.collectionViewLayout;
+    NSUInteger columns = MAX((NSUInteger)4, (NSUInteger)(width / 110));
+    CGFloat side = floor((width - 2 * (columns - 1)) / columns);
+    if (side > 0 && fabs(layout.itemSize.width - side) > 0.5)
+        layout.itemSize = CGSizeMake(side, side);
+}
+// Each item's Pixel status, from the upload history and Check with Google, off main.
+- (void)loadStatuses {
+    PHFetchResult<PHAsset *> *library = self.library;
+    NSUInteger generation = ++self.statusGeneration;
+    __weak GSPhotoPickerController *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        GSHistoryIndex *history = [GSHistoryIndex fetchFromQueue];
+        NSMutableData *statuses = [NSMutableData dataWithLength:library.count];
+        uint8_t *bytes = statuses.mutableBytes;
+        for (NSUInteger i = 0; i < library.count; i++) {
+            @autoreleasepool {
+                bytes[i] = (uint8_t)GSStatusForAsset(library[i], history);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GSPhotoPickerController *view = weak;
+            if (!view || view.statusGeneration != generation || view.library != library)
+                return;
+            view.statuses = statuses;
+            [view refreshVisible];
+            [view updateButtons];
+        });
+    });
+}
+- (GSLibraryStatus)statusAt:(NSUInteger)index {
+    if (index >= self.statuses.length)
+        return GSLibraryStatusNone;
+    return (GSLibraryStatus)((const uint8_t *)self.statuses.bytes)[index];
+}
+// Items whose status says Google Photos has (or will have) them.
+- (NSIndexSet *)itemsWithCopyIn:(NSIndexSet *)indexes {
+    NSMutableIndexSet *found = [NSMutableIndexSet indexSet];
+    [indexes enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+        if (GSStatusHasCopy([self statusAt:i]))
+            [found addIndex:i];
+    }];
+    return found;
+}
+- (void)updateButtons {
+    NSUInteger count = self.library.count, chosen = self.chosen.count;
+    __weak GSPhotoPickerController *weak = self;
+    UIAction *all = [UIAction
+        actionWithTitle:GSL(@"Select all")
+                  image:[UIImage systemImageNamed:@"checkmark.circle"]
+             identifier:nil
+                handler:^(UIAction *action) {
+                    [weak choose:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, count)]];
+                }];
+    UIAction *missing = [UIAction actionWithTitle:GSL(@"Select not backed up")
+                                            image:[UIImage systemImageNamed:@"icloud.slash"]
+                                       identifier:nil
+                                          handler:^(UIAction *action) {
+                                              GSPhotoPickerController *view = weak;
+                                              NSMutableIndexSet *indexes =
+                                                  [NSMutableIndexSet indexSet];
+                                              for (NSUInteger i = 0; i < view.statuses.length; i++)
+                                                  if (!GSStatusHasCopy([view statusAt:i]))
+                                                      [indexes addIndex:i];
+                                              [view choose:indexes];
+                                          }];
+    UIAction *none = [UIAction actionWithTitle:GSL(@"Deselect all")
+                                         image:[UIImage systemImageNamed:@"circle"]
+                                    identifier:nil
+                                       handler:^(UIAction *action) {
+                                           [weak choose:[NSIndexSet indexSet]];
+                                       }];
+    if (!count || chosen == count)
+        all.attributes = UIMenuElementAttributesDisabled;
+    if (!self.statuses)
+        missing.attributes = UIMenuElementAttributesDisabled;
+    if (!chosen)
+        none.attributes = UIMenuElementAttributesDisabled;
+    self.selectItem.menu = [UIMenu menuWithChildren:@[ all, missing, none ]];
+    self.selectItem.enabled = count > 0;
+    self.checkItem.title = self.checking ? GSL(@"Stop checking") : GSL(@"Check with Google…");
+    self.checkItem.enabled = self.checking || (chosen > 0 && self.statuses);
+    self.uploadItem.title =
+        chosen ? [NSString stringWithFormat:GSL(@"Upload %lu selected"), (unsigned long)chosen]
+               : GSL(@"Upload");
+    self.uploadItem.enabled = chosen > 0 && !self.checking;
+    if (self.checking)
+        self.navigationItem.prompt = self.progressLine;
+    else if (!count)
+        self.navigationItem.prompt = GSL(@"No photos or videos were found in the selection.");
+    else
+        self.navigationItem.prompt = GSL(@"Tap to select · Touch and hold to select a range");
+}
+// Replaces the selection.
+- (void)choose:(NSIndexSet *)indexes {
+    [self.chosen removeAllIndexes];
+    [self.chosen addIndexes:indexes];
+    self.anchor = NSNotFound;
+    [self refreshVisible];
+    [self updateButtons];
+}
+- (void)refreshVisible {
+    for (NSIndexPath *path in self.collectionView.indexPathsForVisibleItems) {
+        GSPhotoCell *cell = (GSPhotoCell *)[self.collectionView cellForItemAtIndexPath:path];
+        if ([cell isKindOfClass:GSPhotoCell.class])
+            [self decorate:cell at:path.item];
+    }
+}
+// Selection mark, status badge and description of the cell at index.
+- (void)decorate:(GSPhotoCell *)cell at:(NSUInteger)index {
+    BOOL selected = [self.chosen containsIndex:index];
+    UIImageSymbolConfiguration *size =
+        [UIImageSymbolConfiguration configurationWithPointSize:19
+                                                        weight:UIImageSymbolWeightSemibold];
+    if (selected) {
+        cell.mark.image = [[UIImage systemImageNamed:@"checkmark.circle.fill"
+                                   withConfiguration:size]
+            imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration
+                                                   configurationWithPaletteColors:@[
+                                                       UIColor.whiteColor, self.view.tintColor
+                                                   ]]];
+    } else {
+        cell.mark.image = [UIImage systemImageNamed:@"circle" withConfiguration:size];
+        cell.mark.tintColor = UIColor.whiteColor;
+    }
+    cell.mark.layer.shadowColor = UIColor.blackColor.CGColor;
+    cell.mark.layer.shadowOpacity = 0.35;
+    cell.mark.layer.shadowRadius = 1.5;
+    cell.mark.layer.shadowOffset = CGSizeZero;
+    cell.shade.hidden = !selected;
+    GSLibraryStatus status = [self statusAt:index];
+    NSString *symbol = nil;
+    UIColor *color = nil;
+    if (status == GSLibraryStatusUploaded || status == GSLibraryStatusVerified) {
+        symbol = @"checkmark.circle.fill";
+        color = UIColor.systemGreenColor;
+    } else if (status == GSLibraryStatusQueued) {
+        symbol = @"clock.fill";
+        color = UIColor.systemBlueColor;
+    } else if (status == GSLibraryStatusFailed) {
+        symbol = @"exclamationmark.circle.fill";
+        color = UIColor.systemOrangeColor;
+    }
+    cell.badge.image =
+        symbol ? [[UIImage systemImageNamed:symbol]
+                     imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration
+                                                            configurationWithPaletteColors:@[
+                                                                UIColor.whiteColor, color
+                                                            ]]]
+               : nil;
+    PHAsset *asset = index < self.library.count ? self.library[index] : nil;
+    cell.accessibilityLabel =
+        [NSString stringWithFormat:@"%@, %@, %@", GSKindText(asset), GSDateText(asset.creationDate),
+                                   self.statuses ? GSLibraryStatusText(status) : GSL(@"Loading…")];
+    cell.accessibilityTraits =
+        UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
+}
+- (NSInteger)collectionView:(UICollectionView *)view numberOfItemsInSection:(NSInteger)section {
+    return self.library.count;
+}
+- (UICollectionViewCell *)collectionView:(UICollectionView *)view
+                  cellForItemAtIndexPath:(NSIndexPath *)path {
+    GSPhotoCell *cell = [view dequeueReusableCellWithReuseIdentifier:@"photo" forIndexPath:path];
+    PHAsset *asset = self.library[path.item];
+    NSString *identifier = asset.localIdentifier;
+    cell.assetID = identifier;
+    cell.manager = self.images;
+    cell.length.text =
+        asset.mediaType == PHAssetMediaTypeVideo ? GSVideoLength(asset.duration) : nil;
+    [self decorate:cell at:path.item];
+    PHImageRequestOptions *options = [PHImageRequestOptions new];
+    options.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
+    options.resizeMode = PHImageRequestOptionsResizeModeFast;
+    options.networkAccessAllowed = YES;
+    CGFloat side =
+        MAX(((UICollectionViewFlowLayout *)self.collectionViewLayout).itemSize.width, 50) *
+        UIScreen.mainScreen.scale;
+    __weak GSPhotoCell *weakCell = cell;
+    cell.request = [self.images requestImageForAsset:asset
+                                          targetSize:CGSizeMake(side, side)
+                                         contentMode:PHImageContentModeAspectFill
+                                             options:options
+                                       resultHandler:^(UIImage *result, NSDictionary *info) {
+                                           if (!result)
+                                               return;
+                                           dispatch_async(dispatch_get_main_queue(), ^{
+                                               GSPhotoCell *shown = weakCell;
+                                               if ([shown.assetID isEqual:identifier])
+                                                   shown.picture.image = result;
+                                           });
+                                       }];
+    return cell;
+}
+- (void)collectionView:(UICollectionView *)view didSelectItemAtIndexPath:(NSIndexPath *)path {
+    [view deselectItemAtIndexPath:path animated:NO];
+    NSUInteger index = path.item;
+    BOOL held = index == self.heldIndex && NSProcessInfo.processInfo.systemUptime - self.heldAt < 3;
+    self.heldIndex = NSNotFound;
+    if (held)
+        return;
+    if ([self.chosen containsIndex:index])
+        [self.chosen removeIndex:index];
+    else
+        [self.chosen addIndex:index];
+    self.anchor = index;
+    GSPhotoCell *cell = (GSPhotoCell *)[view cellForItemAtIndexPath:path];
+    if ([cell isKindOfClass:GSPhotoCell.class])
+        [self decorate:cell at:index];
+    [self updateButtons];
+}
+// Touch and hold: selects everything between this item and the last one tapped.
+- (void)selectRange:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan)
+        return;
+    NSIndexPath *path =
+        [self.collectionView indexPathForItemAtPoint:[gesture locationInView:self.collectionView]];
+    if (!path)
+        return;
+    NSUInteger index = path.item;
+    if (self.anchor == NSNotFound || self.anchor >= self.library.count)
+        [self.chosen addIndex:index];
+    else {
+        NSUInteger first = MIN(self.anchor, index), last = MAX(self.anchor, index);
+        [self.chosen addIndexesInRange:NSMakeRange(first, last - first + 1)];
+    }
+    self.anchor = index;
+    self.heldIndex = index;
+    self.heldAt = NSProcessInfo.processInfo.systemUptime;
+    [[UIImpactFeedbackGenerator new] impactOccurred];
+    [self refreshVisible];
+    [self updateButtons];
+}
+// The chosen items' assets, in library order, off main.
+- (void)chosenAssets:(NSIndexSet *)indexes completion:(void (^)(NSArray<PHAsset *> *assets))done {
+    PHFetchResult<PHAsset *> *library = self.library;
+    NSIndexSet *wanted = [indexes copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<PHAsset *> *assets = [library objectsAtIndexes:wanted];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            done(assets);
+        });
+    });
+}
+- (void)check {
+    if (self.checking) {
+        self.stopRequested = YES;
+        return;
+    }
+    // Uploaded, queued and already checked items need no check.
+    NSMutableIndexSet *unknown = [self.chosen mutableCopy];
+    [unknown removeIndexes:[self itemsWithCopyIn:self.chosen]];
+    if (!unknown.count) {
+        GSShowMessage(self, GSL(@"Check with Google"),
+                      [NSString stringWithFormat:GSL(@"All %lu are already uploaded or in the "
+                                                     @"queue."),
+                                                 (unsigned long)self.chosen.count]);
+        return;
+    }
+    __weak GSPhotoPickerController *weak = self;
+    GSAskToCheck(self, ^(BOOL allowNetwork) {
+        GSPhotoPickerController *view = weak;
+        if (!view || view.checking)
+            return;
+        view.checking = YES;
+        view.stopRequested = NO;
+        view.progressLine = GSL(@"Loading…");
+        [view updateButtons];
+        [view chosenAssets:unknown
+                completion:^(NSArray<PHAsset *> *assets) {
+                    GSCheckAssetsWithGoogle(
+                        assets, allowNetwork,
+                        ^BOOL {
+                            return weak == nil || weak.stopRequested;
+                        },
+                        ^(NSString *line) {
+                            weak.progressLine = line;
+                            if (weak.checking)
+                                weak.navigationItem.prompt = line;
+                        },
+                        ^(NSString *problem, NSUInteger found, NSUInteger missing) {
+                            GSPhotoPickerController *done = weak;
+                            if (!done)
+                                return;
+                            done.checking = NO;
+                            NSString *line = done.progressLine;
+                            [done updateButtons];
+                            [done loadStatuses];
+                            GSShowMessage(done, GSL(@"Check with Google"),
+                                          problem
+                                              ? [NSString stringWithFormat:@"%@\n%@", line, problem]
+                                              : line);
+                        });
+                }];
+    });
+}
+- (void)confirmUpload {
+    if (!self.chosen.count || self.checking)
+        return;
+    NSIndexSet *chosen = [self.chosen copy];
+    NSIndexSet *have = [self itemsWithCopyIn:chosen];
+    if (!have.count) {
+        [self send:chosen];
+        return;
+    }
+    NSMutableIndexSet *rest = [chosen mutableCopy];
+    [rest removeIndexes:have];
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:GSL(@"Upload with Pixel")
+                         message:[NSString stringWithFormat:GSL(@"%lu selected. %lu are already "
+                                                                @"uploaded, in Google Photos or "
+                                                                @"in the queue."),
+                                                            (unsigned long)chosen.count,
+                                                            (unsigned long)have.count]
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (rest.count)
+        [sheet
+            addAction:[UIAlertAction
+                          actionWithTitle:[NSString stringWithFormat:GSL(@"Upload the %lu not yet "
+                                                                         @"uploaded"),
+                                                                     (unsigned long)rest.count]
+                                    style:UIAlertActionStyleDefault
+                                  handler:^(UIAlertAction *action) {
+                                      [self send:rest];
+                                  }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:[NSString stringWithFormat:GSL(@"Upload all %lu with "
+                                                                        @"Pixel"),
+                                                                    (unsigned long)chosen.count]
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction *action) {
+                                     [self send:chosen];
+                                 }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    GSPresentSheet(self, sheet, self.uploadItem);
+}
+- (void)send:(NSIndexSet *)indexes {
+    NSMutableArray<NSNumber *> *list = [NSMutableArray arrayWithCapacity:indexes.count];
+    [indexes enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+        [list addObject:@(i)];
+    }];
+    if (list.count && self.upload)
+        self.upload(self.library, list);
+}
+@end
+
 #pragma mark - Photo details
 
 @interface GSPhotoDetailsController ()

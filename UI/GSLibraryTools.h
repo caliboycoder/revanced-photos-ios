@@ -35,6 +35,14 @@
 // Google did not find afterwards (to check again or upload again).
 @interface GSIntegrityController : GSLibraryTableController
 @end
+// Choose photos and videos: the whole library, newest first, without a limit. Tap to
+// select, touch and hold to select a range, Select all / Select not backed up / Deselect
+// all, each item's Pixel status, Check with Google for the selection, and Upload, which
+// hands the library and the chosen indexes (in library order) to upload.
+@interface GSPhotoPickerController : UICollectionViewController
+- (instancetype)initWithUpload:(void (^)(PHFetchResult<PHAsset *> *library,
+                                         NSArray<NSNumber *> *indexes))upload;
+@end
 // Camera, file and video details of one photo, video or file.
 @interface GSPhotoDetailsController : UITableViewController
 - (instancetype)initWithAsset:(PHAsset *)asset;
